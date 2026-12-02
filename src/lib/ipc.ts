@@ -2,8 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 
 /**
- * IPC 错误信封，对齐技术方案 7.1 节。
- * 前端只按 code 决定交互分支，message 仅用于展示，禁止解析文案。
+ * IPC error envelope, aligned with section 7.1 of the technical design.
+ * The UI branches on `code` only; `message` is display-only and must never be
+ * parsed. `errors.ts` turns a code into localized text.
  */
 export interface IpcError {
   code: IpcErrorCode;
@@ -27,7 +28,7 @@ export type IpcErrorCode =
   | "currentBranch"
   | "invalidName";
 
-/** 后端返回的运行时信息，用于验证 IPC 链路是否打通 */
+/** Runtime info returned by the backend, used to verify the IPC link. */
 export interface AppInfo {
   name: string;
   version: string;
@@ -35,7 +36,7 @@ export interface AppInfo {
   rustTarget: string;
 }
 
-/** 是否跑在 Tauri 容器里（false 表示纯浏览器 dev，invoke 不可用） */
+/** Whether we run inside the Tauri shell (false = plain browser dev, no invoke). */
 export const isTauri = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -43,13 +44,13 @@ export function appInfo(): Promise<AppInfo> {
   return invoke<AppInfo>("app_info");
 }
 
-/** 远端仓库 */
+/** Remote repository. */
 export interface RemoteInfo {
   name: string;
   url: string;
 }
 
-/** 工作区状态统计（只给计数，明细属于 status 模块） */
+/** Working tree counters (counts only; per-file detail belongs to the status module). */
 export interface RepoStatusStat {
   staged: number;
   unstaged: number;
@@ -58,8 +59,8 @@ export interface RepoStatusStat {
 }
 
 /**
- * 仓库只读快照。UI 不持有 Git 真相（红线 R1），
- * 任何状态变更都以后端回推的快照为准。
+ * Read-only repository snapshot. The UI never holds Git truth (red line R1):
+ * every state change is driven by a snapshot pushed back from the backend.
  */
 export interface RepoInfo {
   path: string;
@@ -80,7 +81,7 @@ export interface RepoInfo {
   tagCount: number;
 }
 
-/** 本地分支（侧栏一行） */
+/** Local branch (one sidebar row). */
 export interface BranchInfo {
   name: string;
   isHead: boolean;
@@ -92,15 +93,16 @@ export interface BranchInfo {
   tipTime: number | null;
 }
 
-/** 分支列表快照 */
+/** Branch list snapshot. */
 export interface BranchList {
   local: BranchInfo[];
   head: string | null;
 }
 
 /**
- * git 运行环境。
- * meetsMinimum = false 时只读仍可用，写操作必须禁用并提示升级。
+ * git runtime.
+ * When `meetsMinimum` is false read-only features still work, but every write
+ * operation must stay disabled and the user is prompted to upgrade.
  */
 export interface GitEnv {
   path: string;
@@ -108,22 +110,22 @@ export interface GitEnv {
   meetsMinimum: boolean;
 }
 
-/** 打开仓库，后端走 Repository::discover，子目录也能命中 */
+/** Opens a repository; the backend uses Repository::discover, so subdirectories work. */
 export function openRepo(path: string): Promise<RepoInfo> {
   return invoke<RepoInfo>("repo_open", { path });
 }
 
-/** 探测本机 git（版本 + 路径 + 是否满足写操作下限） */
+/** Probes the local git (version + path + whether the write minimum is met). */
 export function gitDetect(): Promise<GitEnv> {
   return invoke<GitEnv>("git_detect");
 }
 
-/** 本地分支列表 */
+/** Local branch list. */
 export function branchList(path: string): Promise<BranchList> {
   return invoke<BranchList>("branch_list", { path });
 }
 
-/** 新建分支；checkout 为 true 时创建后立即切换 */
+/** Creates a branch; when `checkout` is true it switches right away. */
 export function branchCreate(
   path: string,
   name: string,
@@ -138,7 +140,7 @@ export function branchCreate(
   });
 }
 
-/** 切换分支 */
+/** Switches branches. */
 export function branchSwitch(
   path: string,
   name: string,
@@ -146,7 +148,7 @@ export function branchSwitch(
   return invoke<BranchList>("branch_switch", { path, name });
 }
 
-/** 删除分支；force 为 true 时丢弃未合入提交（git branch -D） */
+/** Deletes a branch; `force` discards unmerged commits (git branch -D). */
 export function branchDelete(
   path: string,
   name: string,
@@ -155,7 +157,7 @@ export function branchDelete(
   return invoke<BranchList>("branch_delete", { path, name, force });
 }
 
-/** 重命名分支 */
+/** Renames a branch. */
 export function branchRename(
   path: string,
   oldName: string,
@@ -165,22 +167,25 @@ export function branchRename(
 }
 
 /**
- * 弹出系统文件夹选择器。
- * 用户取消返回 null（不是错误），调用方需区分「取消」与「失败」。
+ * Opens the system folder picker.
+ * A user cancel resolves to null (not an error), so callers must distinguish
+ * "cancelled" from "failed". The dialog title is passed in by the caller so this
+ * module stays free of UI text.
  */
-export async function pickRepoDir(): Promise<string | null> {
+export async function pickRepoDir(title: string): Promise<string | null> {
   const selected = await open({
     directory: true,
     multiple: false,
-    title: "选择 Git 仓库目录",
+    title,
   });
   return typeof selected === "string" ? selected : null;
 }
 
 /**
- * 把任意 reject 值收敛成 IpcError。
- * Tauri 只会把后端 IpcError 原样序列化回来，但网络/序列化异常没有 code，
- * 前端必须兜住，否则界面会显示 "[object Object]"。
+ * Normalizes any rejection value into an IpcError.
+ * Tauri serializes backend IpcErrors as-is, but transport/serialization failures
+ * carry no `code`; the frontend has to absorb those or the UI would render
+ * "[object Object]".
  */
 export function toIpcError(err: unknown): IpcError {
   if (typeof err === "object" && err !== null && "message" in err) {

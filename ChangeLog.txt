@@ -12,6 +12,50 @@ GitFrost ChangeLog
 
 
 ================================================================================
+2026-12-02 · v0.1.2 · 注释全英文化 + 界面多语言（JSON 语言包）
+================================================================================
+关联需求：TAPD 1156916001001000293（GitFrost 项目立项）
+标签：v0.1.2
+
+[新增] src/i18n/ —— 零依赖 i18n 内核
+       · locales/zh-CN.json + locales/en-US.json：扁平点号 key（106 条），
+         界面文案的唯一来源，组件里只写 t("key")，不再硬编码字符串
+       · t(key, params) 支持 {name} 插值；缺失 key 依次回退 en-US、key 本身
+       · useLocale() 基于 useSyncExternalStore 订阅，切语言即时重渲染
+       · 首次按 navigator.language 判定（zh 开头走中文，否则英文），
+         选择记忆在 localStorage 的 gitfrost.locale
+       · en-US 用 satisfies Record<MessageKey, string> 做编译期完整性校验 ——
+         漏翻一条就编译不过，不会静默把中文漏给英文用户
+[新增] src/components/LocaleSwitch.tsx —— 头部「中 / EN」分段切换控件
+[新增] src/lib/errors.ts —— 错误码 → 本地化文案
+       · 主文案与 hint 都按 code 查语言包；后端 message 降级为「技术细节」
+         小字展示，git 原始 stderr 不再混进主提示
+[变更] 界面文案全部迁出组件：App / BranchSidebar / BranchDialog /
+       pickRepoDir 的对话框标题
+       · toast 存 messageKey 而非渲染结果，切换语言后已显示的 toast 也跟着变
+       · 相对时间改用 Intl.RelativeTimeFormat，复数与语序交给运行时，
+         不再手拼 "N 分钟前"
+[变更] Rust 侧全英文化：模块文档、行注释、#[error] 文案、IpcError 的
+       message / hint、测试里的 expect 信息 —— 逻辑与错误码零改动
+[变更] 其余英文化：CSS 注释、vite.config.ts 注释、Cargo.toml 注释、
+       package.json / tauri.conf.json 的描述字段
+[变更] index.html 的 lang 改由 i18n 运行时维护（默认 en）
+[变更] 版本号 0.1.1 → 0.1.2；tauri.conf.json 的 version 原本停在 0.1.0，
+       本次与 Cargo.toml / package.json 对齐
+
+为什么这么做：代码要能被非中文贡献者读，界面要能被非中文用户用。把「文案」
+从「逻辑」里彻底剥离后，后续加日语 / 俄语只是再放一个 JSON 文件。
+
+[构建] 本机环境坑：cargo test 编译 libgit2 时 cl.exe 会卡死（CPU 归零，
+       两次复现），表现为 build/libgit2-sys 的 .o 数量长时间不动。处置：
+       杀掉 cl / cargo 后保留已编好的 .o，改用 -j 1 单作业重跑即可走完 ——
+       并行编译更容易被文件扫描拖死
+
+验证：28 个单测全部通过 · cargo check 零警告 · tsc --noEmit 零错误 ·
+      vite build 通过
+
+
+================================================================================
 2026-12-02 · v0.1.1 · P0-2 分支侧栏（首次接入 git CLI 写路径）
 ================================================================================
 关联需求：TAPD 1156916001001000293（GitFrost 项目立项）

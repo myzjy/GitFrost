@@ -1,5 +1,6 @@
-//! Tauri 外壳层：只做窗口、菜单、协议注册与命令装配。
-//! 业务逻辑一律下沉到 `gitfrost-core` / `gitfrost-git`，这里不写实现。
+//! Tauri shell layer: windows, menu, protocol registration and command wiring only.
+//! All business logic lives in `gitfrost-core` / `gitfrost-git`; nothing is
+//! implemented here.
 
 use std::path::PathBuf;
 
@@ -9,10 +10,11 @@ use gitfrost_git::{
 };
 use gitfrost_ipc::{AppInfo, BranchList, GitEnv, IpcResult, RepoInfo};
 
-/// 自检命令：确认前后端链路与运行时信息。
+/// Self-check command: confirms the frontend/backend link and runtime info.
 ///
-/// 命名暂用下划线形式（Tauri 命令名 = 函数名）。P0 建立命令分域后
-/// 统一改成 `app.info` 风格的前端调用名。
+/// Command names still use snake_case (the Tauri default of "command name = fn
+/// name"). Once P0 introduces command domains they will be renamed to frontend
+/// call names such as `app.info`.
 #[tauri::command]
 fn app_info() -> IpcResult<AppInfo> {
     Ok(AppInfo {
@@ -27,31 +29,32 @@ fn app_info() -> IpcResult<AppInfo> {
     })
 }
 
-/// 探测用户机器上的 git（版本 + 路径 + 是否满足写操作下限）。
+/// Probes the user's git (version + path + whether the write minimum is met).
 #[tauri::command]
 fn git_detect() -> IpcResult<GitEnv> {
     detect_git(None)
 }
 
-/// 打开仓库（P0 第一项）。
+/// Opens a repository (P0 item one).
 ///
-/// 传入目录路径，内部走 `Repository::discover`，子目录也能命中。
-/// 路径来自 dialog 插件，是 UTF-8 `String`；非 UTF-8 路径的字节通道
-/// 按方案 9.1 留到后续改造。
+/// Takes a directory path and internally uses `Repository::discover`, so a
+/// subdirectory works too. The path comes from the dialog plugin as a UTF-8
+/// `String`; the byte channel for non-UTF-8 paths is deferred per section 9.1.
 #[tauri::command]
 fn repo_open(path: String) -> IpcResult<RepoInfo> {
     open_repo(&PathBuf::from(path))
 }
 
-/// 本地分支列表（P0 第二项）。
+/// Local branch list (P0 item two).
 #[tauri::command]
 fn branch_list(path: String) -> IpcResult<BranchList> {
     list_branches(&PathBuf::from(path))
 }
 
-/// 新建分支；`checkout = true` 时创建后立即切换。
+/// Creates a branch; with `checkout = true` it switches right away.
 ///
-/// 返回最新分支列表，前端直接替换，省一次往返。
+/// Returns the fresh branch list so the frontend can replace its state and skip
+/// a round trip.
 #[tauri::command]
 fn branch_create(
     path: String,
@@ -59,22 +62,27 @@ fn branch_create(
     start_point: Option<String>,
     checkout: bool,
 ) -> IpcResult<BranchList> {
-    create_branch(&PathBuf::from(path), &name, start_point.as_deref(), checkout)
+    create_branch(
+        &PathBuf::from(path),
+        &name,
+        start_point.as_deref(),
+        checkout,
+    )
 }
 
-/// 切换分支。
+/// Switches branches.
 #[tauri::command]
 fn branch_switch(path: String, name: String) -> IpcResult<BranchList> {
     switch_branch(&PathBuf::from(path), &name)
 }
 
-/// 删除分支；`force = false` 时 git 拒绝删除未合入的分支。
+/// Deletes a branch; with `force = false` git refuses unmerged branches.
 #[tauri::command]
 fn branch_delete(path: String, name: String, force: bool) -> IpcResult<BranchList> {
     delete_branch(&PathBuf::from(path), &name, force)
 }
 
-/// 重命名分支。
+/// Renames a branch.
 #[tauri::command]
 fn branch_rename(path: String, old_name: String, new_name: String) -> IpcResult<BranchList> {
     rename_branch(&PathBuf::from(path), &old_name, &new_name)
@@ -95,5 +103,5 @@ pub fn run() {
             branch_rename
         ])
         .run(tauri::generate_context!())
-        .expect("GitFrost 启动失败");
+        .expect("GitFrost failed to start");
 }

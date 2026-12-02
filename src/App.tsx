@@ -4,6 +4,9 @@ import BranchDialog, {
   type BranchDialogResult,
 } from "./components/BranchDialog";
 import BranchSidebar from "./components/BranchSidebar";
+import LocaleSwitch from "./components/LocaleSwitch";
+import { t, useLocale, type MessageKey } from "./i18n";
+import { localizeError } from "./lib/errors";
 import {
   branchCreate,
   branchDelete,
@@ -30,9 +33,14 @@ interface RecentEntry {
   openedAt: number;
 }
 
+/**
+ * Toasts keep the message key instead of the rendered string, so switching the
+ * locale re-renders a visible toast in the new language.
+ */
 interface Toast {
   kind: "ok" | "error";
-  text: string;
+  messageKey: MessageKey;
+  params?: Record<string, string | number>;
   error?: IpcError;
 }
 
@@ -57,28 +65,45 @@ function saveRecent(list: RecentEntry[]): RecentEntry[] {
   try {
     localStorage.setItem(RECENT_KEY, JSON.stringify(list));
   } catch {
-    /* 存储不可用时不阻断主流程 */
+    /* storage unavailable: never block the main flow for it */
   }
   return list;
 }
 
-function formatRelative(seconds: number): string {
-  const diff = Date.now() / 1000 - seconds;
-  if (diff < 60) return "刚刚";
-  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
-  if (diff < 86400 * 30) return `${Math.floor(diff / 86400)} 天前`;
-  return new Date(seconds * 1000).toLocaleDateString("zh-CN");
+/**
+ * Relative timestamp for the latest commit.
+ * Delegates to Intl.RelativeTimeFormat so plural rules and word order stay
+ * correct in every locale instead of hand-built "N minutes ago" strings.
+ */
+function formatRelative(seconds: number, locale: string): string {
+  const diff = Math.round(Date.now() / 1000 - seconds);
+  const abs = Math.abs(diff);
+  if (abs < 60) return t("time.justNow");
+
+  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+  if (abs < 3600) return formatter.format(-Math.floor(abs / 60), "minute");
+  if (abs < 86400) return formatter.format(-Math.floor(abs / 3600), "hour");
+  if (abs < 86400 * 30) return formatter.format(-Math.floor(abs / 86400), "day");
+  return new Date(seconds * 1000).toLocaleDateString(locale);
 }
 
-function doneText(dialog: DialogState, result: BranchDialogResult): string {
+function doneToast(
+  dialog: DialogState,
+  result: BranchDialogResult,
+): Pick<Toast, "messageKey" | "params"> {
   switch (dialog.mode) {
     case "create":
-      return `已创建分支 ${result.name}${result.checkout ? " 并切换" : ""}`;
+      return {
+        messageKey: result.checkout ? "toast.createdCheckedOut" : "toast.created",
+        params: { name: result.name },
+      };
     case "rename":
-      return `已重命名为 ${result.name}`;
+      return { messageKey: "toast.renamed", params: { name: result.name } };
     default:
-      return `已删除分支 ${dialog.target ?? ""}`;
+      return {
+        messageKey: "toast.deleted",
+        params: { name: dialog.target ?? "" },
+      };
   }
 }
 
@@ -93,8 +118,11 @@ export default function App() {
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [dialogError, setDialogError] = useState<IpcError | null>(null);
   const inTauri = isTauri();
+  // Subscribing here re-renders the whole tree on a locale switch; every child
+  // calls t() during render, so one subscription is enough.
+  const locale = useLocale();
 
-  // git 环境只在启动时探测一次：写操作禁用与否由它决定
+  // Probe the git runtime once at startup: it decides whether writes are enabled.
   useEffect(() => {
     if (!inTauri) return;
     let alive = true;
@@ -103,7 +131,8 @@ export default function App() {
         if (alive) setGitEnv(env);
       })
       .catch(() => {
-        // 探不到就是探不到，侧栏会显示「未检测到 git」，不打断启动
+        // No git found is a normal state: the sidebar shows "git not found"
+        // instead of blocking startup.
         if (alive) setGitEnv(null);
       });
     return () => {
@@ -137,7 +166,8 @@ export default function App() {
       const ipcError = toIpcError(err);
       setOpenError(ipcError);
 
-      // 路径已失效或不是仓库：从最近列表剔除，别让用户反复点同一个坏项
+      // A stale path or a non-repository: drop it from the recent list so the
+      // user does not keep clicking the same broken entry.
       if (ipcError.code === "notFound" || ipcError.code === "notARepo") {
         setRecent((prev) =>
           saveRecent(prev.filter((item) => item.path !== path)),
@@ -150,7 +180,7 @@ export default function App() {
 
   const pickAndOpen = useCallback(async () => {
     try {
-      const dir = await pickRepoDir();
+      const dir = await pickRepoDir(t("welcome.pickerTitle"));
       if (dir) await openPath(dir);
     } catch (err) {
       setOpenError(toIpcError(err));
@@ -165,11 +195,16 @@ export default function App() {
       try {
         const list = await branchSwitch(repo.path, name);
         setBranches(list);
-        // 切分支会改变 HEAD 与工作区，重新取整份快照而不是局部改
+        // Switching changes HEAD and the working tree, so refetch the whole
+        // snapshot instead of patching fields locally.
         setRepo(await openRepo(repo.path));
-        setToast({ kind: "ok", text: `已切换到 ${name}` });
+        setToast({ kind: "ok", messageKey: "toast.switched", params: { name } });
       } catch (err) {
-        setToast({ kind: "error", text: "切换分支失败", error: toIpcError(err) });
+        setToast({
+          kind: "error",
+          messageKey: "toast.switchFailed",
+          error: toIpcError(err),
+        });
       } finally {
         setBusy(false);
       }
@@ -205,9 +240,10 @@ export default function App() {
         setBranches(list);
         setRepo(await openRepo(repo.path));
         setDialog(null);
-        setToast({ kind: "ok", text: doneText(dialog, result) });
+        setToast({ kind: "ok", ...doneToast(dialog, result) });
       } catch (err) {
-        // 错误留在弹窗里：分支名非法 / 重名 / 未合入，用户改一下就能重试
+        // Keep the error in the dialog: an invalid name / duplicate / unmerged
+        // branch is fixed by editing a field and retrying.
         setDialogError(toIpcError(err));
       } finally {
         setBusy(false);
@@ -215,6 +251,9 @@ export default function App() {
     },
     [repo, dialog, busy],
   );
+
+  const openErrorText = openError ? localizeError(openError) : null;
+  const toastErrorText = toast?.error ? localizeError(toast.error) : null;
 
   return (
     <main className={`shell${repo ? " shell-repo" : ""}`}>
@@ -242,56 +281,72 @@ export default function App() {
         <div className="brand-text">
           <h1>GitFrost</h1>
           <p className="tagline" title={repo?.path}>
-            {repo ? repo.path : "跨平台 Git 桌面客户端"}
+            {repo ? repo.path : t("app.tagline")}
           </p>
         </div>
 
-        {repo && (
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={pickAndOpen}
-            disabled={busy}
-          >
-            打开其它仓库
-          </button>
-        )}
+        {/* Right-hand cluster: keeps the open button, the runtime badge and the
+            locale switcher aligned regardless of which of them is visible. */}
+        <div className="brand-actions">
+          {repo && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={pickAndOpen}
+              disabled={busy}
+            >
+              {t("app.openAnotherRepo")}
+            </button>
+          )}
 
-        <span className={`badge ${inTauri ? "badge-live" : "badge-idle"}`}>
-          {inTauri ? "Tauri 容器" : "浏览器模式"}
-        </span>
+          <span className={`badge ${inTauri ? "badge-live" : "badge-idle"}`}>
+            {inTauri ? t("app.badgeTauri") : t("app.badgeBrowser")}
+          </span>
+
+          <LocaleSwitch />
+        </div>
       </header>
 
       {!inTauri && (
         <p className="note">
-          当前是纯浏览器预览，文件选择器与 Rust 命令不可用。请用{" "}
-          <code>npm run tauri dev</code> 启动桌面程序。
+          {t("app.browserNotePrefix")} <code>npm run tauri dev</code>{" "}
+          {t("app.browserNoteSuffix")}
         </p>
       )}
 
-      {openError && (
+      {openErrorText && (
         <p className="alert">
-          <strong>打开失败 · {openError.code}</strong>
-          <span>{openError.message}</span>
-          {openError.hint && <span className="hint">{openError.hint}</span>}
+          <strong>
+            {t("error.openFailed")} · {openErrorText.message}
+          </strong>
+          {openErrorText.detail &&
+            openErrorText.detail !== openErrorText.message && (
+              <span className="detail">{openErrorText.detail}</span>
+            )}
+          {openErrorText.hint && (
+            <span className="hint">{openErrorText.hint}</span>
+          )}
         </p>
       )}
 
       {toast && (
         <p className={`alert ${toast.kind === "ok" ? "alert-ok" : ""}`}>
           <strong>
-            {toast.text}
-            {toast.error && ` · ${toast.error.code}`}
+            {t(toast.messageKey, toast.params)}
+            {toastErrorText && ` · ${toastErrorText.message}`}
           </strong>
-          {toast.error && <span>{toast.error.message}</span>}
-          {toast.error?.hint && (
-            <span className="hint">{toast.error.hint}</span>
+          {toastErrorText?.detail &&
+            toastErrorText.detail !== toastErrorText.message && (
+              <span className="detail">{toastErrorText.detail}</span>
+            )}
+          {toastErrorText?.hint && (
+            <span className="hint">{toastErrorText.hint}</span>
           )}
           <button
             type="button"
             className="alert-close"
             onClick={() => setToast(null)}
-            aria-label="关闭提示"
+            aria-label={t("toast.close")}
           >
             ×
           </button>
@@ -300,10 +355,10 @@ export default function App() {
 
       {!repo ? (
         <section className="panel welcome">
-          <h2>打开仓库</h2>
+          <h2>{t("welcome.title")}</h2>
           <p className="lede">
-            选择一个 Git 仓库目录，或仓库内的任意子目录 —— GitFrost 会自动向上定位{" "}
-            <code>.git</code>。
+            {t("welcome.ledePrefix")} <code>.git</code>
+            {t("welcome.ledeSuffix")}
           </p>
           <button
             type="button"
@@ -311,12 +366,12 @@ export default function App() {
             onClick={pickAndOpen}
             disabled={busy || !inTauri}
           >
-            {busy ? "读取中…" : "打开仓库目录"}
+            {busy ? t("welcome.opening") : t("welcome.open")}
           </button>
 
           {recent.length > 0 && (
             <div className="recent">
-              <h3>最近打开</h3>
+              <h3>{t("welcome.recent")}</h3>
               <ul>
                 {recent.map((item) => (
                   <li key={item.path}>
@@ -356,37 +411,44 @@ export default function App() {
                   <p className="repo-path">{repo.path}</p>
                 </div>
                 <span className="pill">
-                  {repo.isBare ? "裸仓库" : "工作区"}
+                  {repo.isBare ? t("repo.bare") : t("repo.worktree")}
                 </span>
               </div>
 
               <dl className="meta">
                 <div>
-                  <dt>当前分支</dt>
+                  <dt>{t("repo.currentBranch")}</dt>
                   <dd>
-                    {repo.headBranch ?? (repo.isEmpty ? "空仓库" : "游离 HEAD")}
+                    {repo.headBranch ??
+                      (repo.isEmpty ? t("repo.empty") : t("repo.detached"))}
                   </dd>
                 </div>
                 <div>
-                  <dt>HEAD</dt>
+                  <dt>{t("repo.head")}</dt>
                   <dd>{repo.headShort ?? "—"}</dd>
                 </div>
                 <div>
-                  <dt>上游</dt>
+                  <dt>{t("repo.upstream")}</dt>
                   <dd>
-                    {repo.upstream ?? "未设置"}
+                    {repo.upstream ?? t("repo.upstreamUnset")}
                     {repo.upstream && (
                       <span className="track">
                         {repo.ahead > 0 && ` ↑${repo.ahead}`}
                         {repo.behind > 0 && ` ↓${repo.behind}`}
-                        {repo.ahead === 0 && repo.behind === 0 && " 已同步"}
+                        {repo.ahead === 0 &&
+                          repo.behind === 0 &&
+                          ` ${t("repo.synced")}`}
                       </span>
                     )}
                   </dd>
                 </div>
                 <div>
-                  <dt>最近提交</dt>
-                  <dd>{repo.headTime ? formatRelative(repo.headTime) : "—"}</dd>
+                  <dt>{t("repo.lastCommit")}</dt>
+                  <dd>
+                    {repo.headTime
+                      ? formatRelative(repo.headTime, locale)
+                      : "—"}
+                  </dd>
                 </div>
               </dl>
 
@@ -396,48 +458,48 @@ export default function App() {
             </section>
 
             <section className="panel">
-              <h2>工作区状态</h2>
+              <h2>{t("repo.worktreeSection")}</h2>
               <div className="stats">
                 <div className={`stat ${repo.status.staged > 0 ? "on" : ""}`}>
                   <span className="stat-num">{repo.status.staged}</span>
-                  <span className="stat-label">已暂存</span>
+                  <span className="stat-label">{t("repo.staged")}</span>
                 </div>
                 <div
                   className={`stat ${repo.status.unstaged > 0 ? "on warn" : ""}`}
                 >
                   <span className="stat-num">{repo.status.unstaged}</span>
-                  <span className="stat-label">未暂存</span>
+                  <span className="stat-label">{t("repo.unstaged")}</span>
                 </div>
                 <div
                   className={`stat ${repo.status.untracked > 0 ? "on warn" : ""}`}
                 >
                   <span className="stat-num">{repo.status.untracked}</span>
-                  <span className="stat-label">未跟踪</span>
+                  <span className="stat-label">{t("repo.untracked")}</span>
                 </div>
                 <div
                   className={`stat ${repo.status.conflicted > 0 ? "on danger" : ""}`}
                 >
                   <span className="stat-num">{repo.status.conflicted}</span>
-                  <span className="stat-label">冲突</span>
+                  <span className="stat-label">{t("repo.conflicted")}</span>
                 </div>
               </div>
 
               <dl className="meta tight">
                 <div>
-                  <dt>本地分支</dt>
+                  <dt>{t("repo.localBranches")}</dt>
                   <dd>{repo.branchCount}</dd>
                 </div>
                 <div>
-                  <dt>标签</dt>
+                  <dt>{t("repo.tags")}</dt>
                   <dd>{repo.tagCount}</dd>
                 </div>
                 <div>
-                  <dt>远端</dt>
+                  <dt>{t("repo.remotes")}</dt>
                   <dd>{repo.remotes.length}</dd>
                 </div>
                 <div>
-                  <dt>类型</dt>
-                  <dd>{repo.isBare ? "裸仓库" : "工作区"}</dd>
+                  <dt>{t("repo.type")}</dt>
+                  <dd>{repo.isBare ? t("repo.bare") : t("repo.worktree")}</dd>
                 </div>
               </dl>
 
@@ -447,7 +509,7 @@ export default function App() {
                     <li key={remote.name}>
                       <span className="remote-name">{remote.name}</span>
                       <span className="remote-url">
-                        {remote.url || "（无 URL）"}
+                        {remote.url || t("repo.noRemoteUrl")}
                       </span>
                     </li>
                   ))}
@@ -459,8 +521,8 @@ export default function App() {
       )}
 
       <footer className="foot">
-        <span>P0 · 已实现：仓库打开 · 分支侧栏（切换 / 新建 / 重命名 / 删除）</span>
-        <span className="ver">下一步：commit 图</span>
+        <span>{t("app.footerStage")}</span>
+        <span className="ver">{t("app.footerNext")}</span>
       </footer>
 
       {dialog && (

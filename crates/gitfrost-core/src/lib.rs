@@ -1,44 +1,46 @@
-//! GitFrost 核心领域层。
+//! GitFrost core domain layer.
 //!
-//! 职责边界（见技术方案 2 节）：
-//! - `RepoSession`：仓库打开后的状态持有者，UI 不持有 Git 真相（红线 R1）
-//! - `TaskHandle` / 取消令牌：所有长任务可取消（红线 R3）
-//! - 统一错误模型：跨 crate 的错误都收敛到 [`FrostError`]
+//! Responsibility boundaries (see section 2 of the technical design):
+//! - `RepoSession`: owns repository state once opened; the UI never holds Git
+//!   truth (red line R1)
+//! - `TaskHandle` / cancellation tokens: every long task is cancellable (R3)
+//! - Unified error model: errors from all crates converge on [`FrostError`]
 //!
-//! 本 crate **刻意不依赖 Tauri**，保证将来可以出 `gitfrost-cli` 复用同一套逻辑，
-//! 单测也不必拉起 WebView。
+//! This crate deliberately does **not** depend on Tauri, so a future
+//! `gitfrost-cli` can reuse the same logic and unit tests never need a WebView.
 
 use thiserror::Error;
 
-/// 全 crate 统一错误类型。
+/// Crate-wide error type.
 ///
-/// 变体刻意保持粗粒度：细分错误由 `gitfrost-git` 内部消化，对外只暴露
-/// UI 需要分支处理的类别。新增变体前先确认前端是否真的需要区分。
+/// Variants are deliberately coarse: `gitfrost-git` absorbs the fine-grained
+/// failures and only exposes the categories the UI has to branch on. Confirm the
+/// frontend really needs a new variant before adding one.
 #[derive(Debug, Error)]
 pub enum FrostError {
-    /// 用户机器上没有可用的 git 可执行文件
-    #[error("未找到 git 可执行文件")]
+    /// No usable git executable on this machine
+    #[error("git executable not found")]
     GitMissing,
 
-    /// git 版本低于最低要求（2.30）
-    #[error("git 版本过低：{found}，最低要求 {required}")]
+    /// git is older than the minimum (2.30)
+    #[error("git is too old: {found}, minimum required is {required}")]
     GitTooOld { found: String, required: String },
 
-    /// 目标不是 git 仓库
-    #[error("不是 git 仓库：{0}")]
+    /// Target is not a git repository
+    #[error("not a git repository: {0}")]
     NotARepository(String),
 
-    /// 文件系统或权限问题
-    #[error("文件系统错误：{0}")]
+    /// Filesystem or permission failure
+    #[error("filesystem error: {0}")]
     Io(String),
 
-    /// 尚未归纳的底层错误
-    #[error("内部错误：{0}")]
+    /// Underlying failure that has not been classified yet
+    #[error("internal error: {0}")]
     Internal(String),
 }
 
-/// 便捷别名，避免每处写 `Result<T, FrostError>`。
+/// Convenience alias so call sites do not repeat `Result<T, FrostError>`.
 pub type FrostResult<T> = Result<T, FrostError>;
 
-/// 当前核心层版本，供 IPC 自检使用。
+/// Core layer version, used by the IPC self-check.
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");

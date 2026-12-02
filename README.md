@@ -31,7 +31,10 @@ GitFrost/
 ├─ package.json               # 前端脚本与依赖
 ├─ src/                       # React UI
 │  ├─ App.tsx                 # 仓库打开页（当前唯一视图）
+│  ├─ components/             # 分支侧栏、分支弹窗、语言切换
+│  ├─ i18n/                   # 语言包（zh-CN / en-US）+ t() / useLocale()
 │  ├─ lib/ipc.ts              # invoke 封装、DTO 类型、错误归一
+│  ├─ lib/errors.ts           # 错误码 → 本地化文案
 │  └─ styles.css
 ├─ crates/
 │  ├─ gitfrost-core/          # 领域层：错误模型（不依赖 Tauri）
@@ -55,6 +58,7 @@ GitFrost/
 | 分支侧栏 | 本地分支列表（上游 / ahead-behind / tip 提交），点击切换；新建 / 重命名 / 删除走 git CLI |
 | 最近打开 | 本地持久化 8 条，路径失效自动剔除 |
 | git 版本探测 | 解析 `git --version`，低于 2.30 时禁用写操作并提示升级 |
+| 多语言 | 界面文案全部走 JSON 语言包，中 / 英一键切换并记忆；错误按 `code` 本地化，git 原始报错降级为技术细节 |
 
 ## 环境要求
 
@@ -90,7 +94,8 @@ npm run tauri build    # 产出可安装的桌面程序
 ## 代码规范
 
 - **命名分界**：Rust 内部符号走官方风格（`snake_case` / `CamelCase`），**跨 IPC 一律 camelCase**（`#[serde(rename_all = "camelCase")]`），前端 TS 全驼峰。规范落在跨语言契约上，不跟编译器较劲。
-- **错误信封**：所有命令返回 `IpcResult<T>`，失败带 `code` / `message` / `hint`。前端只按 `code` 分支，**禁止解析 message 文案**。
+- **错误信封**：所有命令返回 `IpcResult<T>`，失败带 `code` / `message` / `hint`。前端只按 `code` 分支，**禁止解析 message 文案**；展示文案由 `errors.<code>.message` / `.hint` 提供，后端 `message` 仅作技术细节。
+- **文案与注释**：源码注释与 Rust 侧 `IpcError` 文案统一英文；所有界面文案进 `src/i18n/locales/{zh-CN,en-US}.json`（扁平点号 key），组件内只写 `t("key")`，禁止硬编码字符串。新增 key 必须同时补两面语言包 —— `en-US` 有 `satisfies Record<MessageKey, string>` 做编译期完整性校验。
 - **CLI 解析**：一律 `git -c core.quotepath=false <sub> --porcelain -z`，用 NUL 分隔规避中文 / 空格 / emoji 路径的转义问题。
 - **路径**：Rust 内部全程 `PathBuf` / `OsStr` 透传，不中途转 `String`。
 - **换行**：`.gitattributes` 已固定源码 LF、`*.bat` / `*.ps1` 保持 CRLF；仓库内不介入 `core.autocrlf`。
@@ -110,11 +115,11 @@ npm run tauri build    # 产出可安装的桌面程序
 
 ## 版本与发布
 
-版本号写在两处且必须一致：`Cargo.toml` 的 `workspace.package.version` 与 `package.json` 的 `version`。
+版本号写在三处且必须一致：`Cargo.toml` 的 `workspace.package.version`、`package.json` 的 `version`、`src-tauri/tauri.conf.json` 的 `version`。
 
 | 版本 | 含义 |
 |---|---|
-| 0.1.x | **P0 阶段**（当前，v0.1.1 = 分支侧栏） |
+| 0.1.x | **P0 阶段**（当前，v0.1.2 = 多语言与全英文注释） |
 | 0.2.0 | P0 完成，可替代日常提交循环 |
 | 0.3.0 | P1 完成，功能面对标 Fork 主体 |
 | 1.0.0 | P2 完成，三端安装包齐备、可对外分发 |

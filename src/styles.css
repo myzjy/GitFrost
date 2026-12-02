@@ -49,7 +49,7 @@ body {
   overflow-y: auto;
 }
 
-/* 背景极光：纯 CSS，不引图片资产 */
+/* Background aurora: pure CSS, no image assets */
 .glow {
   position: fixed;
   inset: -30% -10% auto -10%;
@@ -213,6 +213,16 @@ body {
   font-size: 12px;
 }
 
+/* Raw backend / git text; clearly secondary to the localized label above it */
+.alert .detail,
+.modal-error .detail {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-faint);
+  word-break: break-word;
+  user-select: text;
+}
+
 .note {
   color: var(--text-dim);
   background: rgba(125, 211, 252, 0.06);
@@ -284,7 +294,7 @@ code {
   background-color: rgba(125, 211, 252, 0.2);
 }
 
-/* ---------- 打开仓库 ---------- */
+/* ---------- Open repository ---------- */
 
 .welcome {
   display: flex;
@@ -410,7 +420,7 @@ code {
   white-space: nowrap;
 }
 
-/* ---------- 仓库信息 ---------- */
+/* ---------- Repository info ---------- */
 
 .repo-head {
   display: flex;
@@ -556,7 +566,7 @@ code {
   user-select: text;
 }
 
-/* ---------- 主工作区：分支侧栏 + 内容 ---------- */
+/* ---------- Workspace: branch sidebar + content ---------- */
 
 .shell-repo {
   padding-bottom: 20px;
@@ -582,7 +592,7 @@ code {
   overflow-y: auto;
 }
 
-/* 侧栏 */
+/* Sidebar */
 .sidebar {
   display: flex;
   flex-direction: column;
@@ -719,7 +729,7 @@ code {
   opacity: 0.72;
 }
 
-/* 行内操作按钮：默认隐藏，hover 或聚焦时出现 */
+/* Row actions: hidden by default, revealed on hover or focus */
 .branch-actions {
   display: flex;
   gap: 1px;
@@ -786,7 +796,7 @@ code {
   color: var(--warn);
 }
 
-/* ---------- 头部与提示 ---------- */
+/* ---------- Header and notices ---------- */
 
 .brand-text {
   display: flex;
@@ -810,6 +820,54 @@ code {
 
 .badge {
   margin-left: 12px;
+}
+
+/* Right-hand header cluster: open button + runtime badge + locale switcher */
+.brand-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.brand-actions .btn-ghost,
+.brand-actions .badge {
+  margin-left: 0;
+}
+
+/* Locale switcher: segmented control, active option uses the frost gradient */
+.locale-switch {
+  display: flex;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(6, 10, 15, 0.6);
+}
+
+.locale-option {
+  min-width: 30px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-faint);
+  font-family: inherit;
+  font-size: 11.5px;
+  letter-spacing: 0.3px;
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    background 120ms ease;
+}
+
+.locale-option:hover {
+  color: var(--text);
+}
+
+.locale-option.is-active {
+  color: #06121b;
+  background: linear-gradient(180deg, var(--frost), var(--frost-deep));
+  font-weight: 600;
 }
 
 .pill {
@@ -853,7 +911,7 @@ code {
   background: rgba(255, 255, 255, 0.08);
 }
 
-/* ---------- 弹窗 ---------- */
+/* ---------- Modal ---------- */
 
 .modal-mask {
   position: fixed;

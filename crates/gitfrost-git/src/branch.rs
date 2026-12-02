@@ -1,10 +1,11 @@
-//! 分支：**读走 git2，写走 git CLI**。
+//! Branches: **reads go through git2, writes go through the git CLI**.
 //!
-//! 读（列表）：`repo.branches(Local)` 在进程内完成，配合上游 ahead/behind，
-//! 侧栏滚动与刷新都不吃子进程开销。
+//! Reads (listing): `repo.branches(Local)` runs in-process together with upstream
+//! ahead/behind counters, so sidebar scrolling and refreshes never pay for a child
+//! process.
 //!
-//! 写（新建 / 切换 / 删除 / 重命名）：全部交给 git CLI —— 分支切换会触发
-//! `post-checkout` hook，libgit2 不会。
+//! Writes (create / switch / delete / rename): all delegated to the git CLI —
+//! switching branches fires the `post-checkout` hook and libgit2 does not.
 
 use std::path::{Path, PathBuf};
 
@@ -13,7 +14,7 @@ use gitfrost_ipc::{BranchInfo, BranchList, ErrCode, IpcError, IpcResult};
 
 use crate::cli;
 
-/// 列出本地分支。
+/// Lists local branches.
 pub fn list_branches(path: &Path) -> IpcResult<BranchList> {
     let repo = crate::discover(path)?;
     let head = current_branch(&repo);
@@ -25,11 +26,11 @@ pub fn list_branches(path: &Path) -> IpcResult<BranchList> {
     let mut local = Vec::new();
     for item in branches {
         let Ok((branch, _)) = item else {
-            // 单个分支读取失败不该让整个侧栏报错，跳过即可
+            // A single unreadable branch must not break the whole sidebar; skip it.
             continue;
         };
 
-        // git2 0.21：name() -> Result<Option<&str>, Error>，非 UTF-8 名称返回 None
+        // git2 0.21: name() -> Result<Option<&str>, Error>; non-UTF-8 names yield None
         let Some(name) = branch.name().ok().flatten().map(str::to_string) else {
             continue;
         };
@@ -50,17 +51,19 @@ pub fn list_branches(path: &Path) -> IpcResult<BranchList> {
         });
     }
 
-    // 按名称排序（大小写不敏感），当前分支由前端额外高亮，不改变顺序 ——
-    // 顺序随 HEAD 变化会让侧栏在切换后整体跳动
+    // Sort by name, case-insensitive. The current branch is highlighted by the
+    // frontend without changing the order — ordering that follows HEAD would make
+    // the whole sidebar jump after every switch.
     local.sort_by_key(|b| b.name.to_lowercase());
 
     Ok(BranchList { local, head })
 }
 
-/// 新建分支。`checkout = true` 时创建后立即切换（`git switch -c`）。
+/// Creates a branch. With `checkout = true` it switches to the new branch right
+/// away (`git switch -c`).
 ///
-/// `start_point` 为空表示从当前 HEAD 起；也可传 `origin/main` 这类远端引用，
-/// 此时 git 会自动建立上游追踪。
+/// An empty `start_point` means "from the current HEAD"; a remote reference such
+/// as `origin/main` is also accepted, in which case git sets up upstream tracking.
 pub fn create_branch(
     path: &Path,
     name: &str,
@@ -73,8 +76,8 @@ pub fn create_branch(
         Some(point) if point.starts_with('-') => {
             return Err(IpcError::new(
                 ErrCode::InvalidName,
-                format!("起点不能以 - 开头：{point}"),
-            ))
+                format!("start point cannot begin with -: {point}"),
+            ));
         }
         other => other,
     };
@@ -93,7 +96,7 @@ pub fn create_branch(
     list_branches(path)
 }
 
-/// 切换分支（`git switch`）。
+/// Switches branches (`git switch`).
 pub fn switch_branch(path: &Path, name: &str) -> IpcResult<BranchList> {
     cli::ensure_write_ready()?;
     let name = validate_name(name)?;
@@ -103,7 +106,7 @@ pub fn switch_branch(path: &Path, name: &str) -> IpcResult<BranchList> {
     list_branches(path)
 }
 
-/// 删除分支。`force = false` 时 git 会拒绝删除未合入的分支。
+/// Deletes a branch. With `force = false` git refuses to delete unmerged branches.
 pub fn delete_branch(path: &Path, name: &str, force: bool) -> IpcResult<BranchList> {
     cli::ensure_write_ready()?;
     let name = validate_name(name)?;
@@ -113,7 +116,7 @@ pub fn delete_branch(path: &Path, name: &str, force: bool) -> IpcResult<BranchLi
     list_branches(path)
 }
 
-/// 重命名分支（`git branch -m`，不改变当前检出状态）。
+/// Renames a branch (`git branch -m`; the current checkout is unaffected).
 pub fn rename_branch(path: &Path, old_name: &str, new_name: &str) -> IpcResult<BranchList> {
     cli::ensure_write_ready()?;
     let old_name = validate_name(old_name)?;
@@ -124,21 +127,24 @@ pub fn rename_branch(path: &Path, old_name: &str, new_name: &str) -> IpcResult<B
     list_branches(path)
 }
 
-/// 分支名校验。
+/// Branch name validation.
 ///
-/// 先挡掉明显的坏输入，再交给 `git_branch_name_is_valid`（等价于
-/// `git check-ref-format --branch`），不自己实现 ref 规则。
+/// Rejects obviously bad input first, then delegates to
+/// `git_branch_name_is_valid` (equivalent to `git check-ref-format --branch`)
+/// instead of reimplementing the ref rules.
 fn validate_name(name: &str) -> IpcResult<String> {
     let trimmed = name.trim();
 
     if trimmed.is_empty() {
-        return Err(IpcError::new(ErrCode::InvalidName, "分支名不能为空")
-            .with_hint("例如 feat/branch-sidebar"));
+        return Err(
+            IpcError::new(ErrCode::InvalidName, "branch name cannot be empty")
+                .with_hint("for example feat/branch-sidebar"),
+        );
     }
     if trimmed.starts_with('-') {
         return Err(IpcError::new(
             ErrCode::InvalidName,
-            format!("分支名不能以 - 开头：{trimmed}"),
+            format!("branch name cannot begin with -: {trimmed}"),
         ));
     }
 
@@ -146,14 +152,15 @@ fn validate_name(name: &str) -> IpcResult<String> {
         Ok(true) => Ok(trimmed.to_string()),
         Ok(false) => Err(IpcError::new(
             ErrCode::InvalidName,
-            format!("{trimmed} 不是合法的分支名"),
+            format!("{trimmed} is not a valid branch name"),
         )
-        .with_hint("不能含空格、`..`、`~`、`^`、`:`、`?`、`*`、`[`、`\\`，也不能以 `/` 或 `.` 结尾")),
+        .with_hint("cannot contain spaces, `..`, `~`, `^`, `:`, `?`, `*`, `[`, `\\`, and cannot end with `/` or `.`")),
         Err(err) => Err(IpcError::new(ErrCode::Internal, err.message().to_string())),
     }
 }
 
-/// 找出 CLI 的工作目录：普通仓库用工作区，裸仓库用 .git 目录本身。
+/// Resolves the working directory for CLI calls: the working tree for a normal
+/// repository, the `.git` directory itself for a bare one.
 fn repo_root(path: &Path) -> IpcResult<PathBuf> {
     let repo = crate::discover(path)?;
     Ok(repo
@@ -170,10 +177,7 @@ fn current_branch(repo: &Repository) -> Option<String> {
     head.shorthand().ok().map(str::to_string)
 }
 
-fn read_tracking(
-    repo: &Repository,
-    branch: &git2::Branch<'_>,
-) -> (Option<String>, usize, usize) {
+fn read_tracking(repo: &Repository, branch: &git2::Branch<'_>) -> (Option<String>, usize, usize) {
     let Ok(upstream) = branch.upstream() else {
         return (None, 0, 0);
     };
@@ -213,24 +217,26 @@ mod tests {
         let mut path = std::env::temp_dir();
         path.push(format!("gitfrost-branch-{}-{}", tag, std::process::id()));
         let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("创建临时目录失败");
-        Repository::init(&path).expect("init 失败");
+        fs::create_dir_all(&path).expect("failed to create temp dir");
+        Repository::init(&path).expect("init failed");
         path
     }
 
-    /// 写文件并提交到 HEAD，返回提交 oid。函数结束即释放所有 git2 句柄，
-    /// 否则 Windows 上目录被占用，后续 CLI 操作与清理都会失败。
+    /// Writes a file and commits it to HEAD, returning the commit oid. Every git2
+    /// handle is released when the function returns, otherwise the directory stays
+    /// occupied on Windows and both CLI calls and cleanup fail.
     fn commit_file(dir: &Path, file: &str, content: &str, message: &str) -> Oid {
-        let repo = Repository::open(dir).expect("open 失败");
-        fs::write(dir.join(file), content).expect("写文件失败");
+        let repo = Repository::open(dir).expect("open failed");
+        fs::write(dir.join(file), content).expect("failed to write file");
 
-        let mut index = repo.index().expect("index 失败");
-        index.add_path(Path::new(file)).expect("add 失败");
-        index.write().expect("index 写失败");
-        let tree_id = index.write_tree().expect("write_tree 失败");
-        let tree = repo.find_tree(tree_id).expect("find_tree 失败");
+        let mut index = repo.index().expect("index failed");
+        index.add_path(Path::new(file)).expect("add failed");
+        index.write().expect("index write failed");
+        let tree_id = index.write_tree().expect("write_tree failed");
+        let tree = repo.find_tree(tree_id).expect("find_tree failed");
 
-        let sig = git2::Signature::now("gitfrost", "test@gitfrost.local").expect("签名失败");
+        let sig =
+            git2::Signature::now("gitfrost", "test@gitfrost.local").expect("signature failed");
         let parents: Vec<git2::Commit> = repo
             .head()
             .ok()
@@ -240,17 +246,17 @@ mod tests {
         let parent_refs: Vec<&git2::Commit> = parents.iter().collect();
 
         repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &parent_refs)
-            .expect("commit 失败")
+            .expect("commit failed")
     }
 
     fn head_name(path: &Path) -> String {
         list_branches(path)
-            .expect("list 失败")
+            .expect("list failed")
             .head
-            .expect("应有当前分支")
+            .expect("there should be a current branch")
     }
 
-    /// 本机没有可用的 git 时跳过写路径用例（只读仍可测）。
+    /// Skips write-path cases when no usable git is installed (reads stay testable).
     fn git_ready() -> bool {
         match cli::detect_git(None) {
             Ok(env) => env.meets_minimum,
@@ -265,10 +271,10 @@ mod tests {
         let base = head_name(&dir);
 
         if git_ready() {
-            create_branch(&dir, "feat/x", None, false).expect("新建分支失败");
+            create_branch(&dir, "feat/x", None, false).expect("failed to create branch");
         }
 
-        let list = list_branches(&dir).expect("list 失败");
+        let list = list_branches(&dir).expect("list failed");
         assert_eq!(list.head.as_deref(), Some(base.as_str()));
         assert!(!list.local.is_empty());
 
@@ -276,12 +282,18 @@ mod tests {
             .local
             .iter()
             .find(|b| b.name == base)
-            .expect("应能找回当前分支");
-        assert!(current.is_head, "当前分支应标记 is_head");
+            .expect("the current branch should be in the list");
+        assert!(
+            current.is_head,
+            "the current branch should be flagged is_head"
+        );
         assert_eq!(current.tip_summary.as_deref(), Some("first commit"));
         assert!(current.tip_short.is_some());
         assert!(current.tip_time.is_some());
-        assert!(current.upstream.is_none(), "临时仓库没有上游");
+        assert!(
+            current.upstream.is_none(),
+            "a temp repository has no upstream"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -289,15 +301,19 @@ mod tests {
     #[test]
     fn creates_without_checkout() {
         if !git_ready() {
-            eprintln!("skip: 本机 git 不可用");
+            eprintln!("skip: no usable git on this machine");
             return;
         }
         let dir = temp_repo("create-keep");
         commit_file(&dir, "a.txt", "hello\n", "first commit");
         let base = head_name(&dir);
 
-        let list = create_branch(&dir, "dev", None, false).expect("新建分支失败");
-        assert_eq!(list.head.as_deref(), Some(base.as_str()), "不该切换分支");
+        let list = create_branch(&dir, "dev", None, false).expect("failed to create branch");
+        assert_eq!(
+            list.head.as_deref(),
+            Some(base.as_str()),
+            "should not switch branches"
+        );
         assert!(list.local.iter().any(|b| b.name == "dev"));
 
         let _ = fs::remove_dir_all(&dir);
@@ -306,15 +322,19 @@ mod tests {
     #[test]
     fn creates_and_switches() {
         if !git_ready() {
-            eprintln!("skip: 本机 git 不可用");
+            eprintln!("skip: no usable git on this machine");
             return;
         }
         let dir = temp_repo("create-switch");
         commit_file(&dir, "a.txt", "hello\n", "first commit");
 
-        let list = create_branch(&dir, "feat/sidebar", None, true).expect("创建并切换失败");
+        let list = create_branch(&dir, "feat/sidebar", None, true).expect("create+switch failed");
         assert_eq!(list.head.as_deref(), Some("feat/sidebar"));
-        assert!(list.local.iter().any(|b| b.name == "feat/sidebar" && b.is_head));
+        assert!(
+            list.local
+                .iter()
+                .any(|b| b.name == "feat/sidebar" && b.is_head)
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -322,15 +342,19 @@ mod tests {
     #[test]
     fn rejects_duplicate_branch() {
         if !git_ready() {
-            eprintln!("skip: 本机 git 不可用");
+            eprintln!("skip: no usable git on this machine");
             return;
         }
         let dir = temp_repo("dup");
         commit_file(&dir, "a.txt", "hello\n", "first commit");
-        create_branch(&dir, "dev", None, false).expect("首次创建应成功");
+        create_branch(&dir, "dev", None, false).expect("the first create should succeed");
 
-        let err = create_branch(&dir, "dev", None, false).expect_err("重名应失败");
-        assert!(matches!(err.code, ErrCode::AlreadyExists), "实际是 {:?}", err.code);
+        let err = create_branch(&dir, "dev", None, false).expect_err("a duplicate should fail");
+        assert!(
+            matches!(err.code, ErrCode::AlreadyExists),
+            "got {:?}",
+            err.code
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -342,10 +366,10 @@ mod tests {
 
         for bad in ["", "   ", "has space", "a..b", "-dash"] {
             let err = create_branch(&dir, bad, None, false)
-                .expect_err(&format!("{bad:?} 应被判为非法"));
+                .expect_err(&format!("{bad:?} should be rejected"));
             assert!(
                 matches!(err.code, ErrCode::InvalidName),
-                "{bad:?} 实际错误码 {:?}",
+                "{bad:?} produced error code {:?}",
                 err.code
             );
         }
@@ -356,21 +380,22 @@ mod tests {
     #[test]
     fn switch_refuses_dirty_worktree() {
         if !git_ready() {
-            eprintln!("skip: 本机 git 不可用");
+            eprintln!("skip: no usable git on this machine");
             return;
         }
         let dir = temp_repo("dirty");
         commit_file(&dir, "a.txt", "hello\n", "first commit");
-        create_branch(&dir, "old", None, false).expect("建分支失败");
+        create_branch(&dir, "old", None, false).expect("failed to create branch");
 
-        // 在主干上再提交一次，然后改脏工作区
+        // Commit once more on the mainline, then dirty the working tree
         commit_file(&dir, "a.txt", "hello again\n", "second commit");
-        fs::write(dir.join("a.txt"), "uncommitted\n").expect("写脏文件失败");
+        fs::write(dir.join("a.txt"), "uncommitted\n").expect("failed to dirty the file");
 
-        let err = switch_branch(&dir, "old").expect_err("脏工作区切换应被拒绝");
+        let err =
+            switch_branch(&dir, "old").expect_err("switching with a dirty tree should be refused");
         assert!(
             matches!(err.code, ErrCode::DirtyWorktree),
-            "实际错误码 {:?}，message={}",
+            "got error code {:?}, message={}",
             err.code,
             err.message
         );
@@ -381,14 +406,15 @@ mod tests {
     #[test]
     fn deletes_merged_branch() {
         if !git_ready() {
-            eprintln!("skip: 本机 git 不可用");
+            eprintln!("skip: no usable git on this machine");
             return;
         }
         let dir = temp_repo("delete-merged");
         commit_file(&dir, "a.txt", "hello\n", "first commit");
-        create_branch(&dir, "temp", None, false).expect("建分支失败");
+        create_branch(&dir, "temp", None, false).expect("failed to create branch");
 
-        let list = delete_branch(&dir, "temp", false).expect("删除已合入分支应成功");
+        let list =
+            delete_branch(&dir, "temp", false).expect("deleting a merged branch should succeed");
         assert!(!list.local.iter().any(|b| b.name == "temp"));
 
         let _ = fs::remove_dir_all(&dir);
@@ -397,30 +423,31 @@ mod tests {
     #[test]
     fn unmerged_branch_needs_force() {
         if !git_ready() {
-            eprintln!("skip: 本机 git 不可用");
+            eprintln!("skip: no usable git on this machine");
             return;
         }
         let dir = temp_repo("unmerged");
         commit_file(&dir, "a.txt", "hello\n", "first commit");
 
-        create_branch(&dir, "work", None, true).expect("建分支失败");
+        create_branch(&dir, "work", None, true).expect("failed to create branch");
         commit_file(&dir, "b.txt", "branch only\n", "branch commit");
 
-        // 回到别的分支再删 work，否则删的是当前分支
-        let list = list_branches(&dir).expect("list 失败");
+        // Move to another branch before deleting `work`, otherwise we delete the current one
+        let list = list_branches(&dir).expect("list failed");
         let other = list
             .local
             .iter()
             .find(|b| b.name != "work")
-            .expect("应有另一分支")
+            .expect("another branch should exist")
             .name
             .clone();
-        switch_branch(&dir, &other).expect("切回主干失败");
+        switch_branch(&dir, &other).expect("failed to switch back to the mainline");
 
-        let err = delete_branch(&dir, "work", false).expect_err("未合入分支应拒绝删除");
-        assert!(matches!(err.code, ErrCode::NotMerged), "实际 {:?}", err.code);
+        let err =
+            delete_branch(&dir, "work", false).expect_err("an unmerged branch must be refused");
+        assert!(matches!(err.code, ErrCode::NotMerged), "got {:?}", err.code);
 
-        let list = delete_branch(&dir, "work", true).expect("强制删除应成功");
+        let list = delete_branch(&dir, "work", true).expect("force delete should succeed");
         assert!(!list.local.iter().any(|b| b.name == "work"));
 
         let _ = fs::remove_dir_all(&dir);
@@ -429,17 +456,18 @@ mod tests {
     #[test]
     fn refuses_delete_current_branch() {
         if !git_ready() {
-            eprintln!("skip: 本机 git 不可用");
+            eprintln!("skip: no usable git on this machine");
             return;
         }
         let dir = temp_repo("delete-current");
         commit_file(&dir, "a.txt", "hello\n", "first commit");
         let base = head_name(&dir);
 
-        let err = delete_branch(&dir, &base, true).expect_err("删当前分支应失败");
+        let err =
+            delete_branch(&dir, &base, true).expect_err("deleting the current branch should fail");
         assert!(
             matches!(err.code, ErrCode::CurrentBranch),
-            "实际 {:?}，message={}",
+            "got {:?}, message={}",
             err.code,
             err.message
         );
@@ -450,14 +478,14 @@ mod tests {
     #[test]
     fn renames_branch() {
         if !git_ready() {
-            eprintln!("skip: 本机 git 不可用");
+            eprintln!("skip: no usable git on this machine");
             return;
         }
         let dir = temp_repo("rename");
         commit_file(&dir, "a.txt", "hello\n", "first commit");
-        create_branch(&dir, "old-name", None, false).expect("建分支失败");
+        create_branch(&dir, "old-name", None, false).expect("failed to create branch");
 
-        let list = rename_branch(&dir, "old-name", "new-name").expect("重命名失败");
+        let list = rename_branch(&dir, "old-name", "new-name").expect("rename failed");
         assert!(!list.local.iter().any(|b| b.name == "old-name"));
         assert!(list.local.iter().any(|b| b.name == "new-name"));
 

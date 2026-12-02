@@ -1,3 +1,4 @@
+import { t, useLocale } from "../i18n";
 import type { BranchList, GitEnv } from "../lib/ipc";
 
 interface Props {
@@ -77,7 +78,7 @@ function Trash() {
 }
 
 function trackingLabel(ahead: number, behind: number): string {
-  if (ahead === 0 && behind === 0) return "已同步";
+  if (ahead === 0 && behind === 0) return t("branch.synced");
   const parts: string[] = [];
   if (ahead > 0) parts.push(`↑${ahead}`);
   if (behind > 0) parts.push(`↓${behind}`);
@@ -93,6 +94,9 @@ export default function BranchSidebar({
   onRename,
   onDelete,
 }: Props) {
+  // Subscribe to locale changes so titles and aria-labels re-render.
+  useLocale();
+
   const canWrite = gitEnv?.meetsMinimum ?? false;
   const list = branches?.local ?? [];
 
@@ -100,7 +104,7 @@ export default function BranchSidebar({
     <aside className="sidebar">
       <div className="sidebar-head">
         <h2>
-          分支
+          {t("branch.section")}
           {list.length > 0 && <span className="count">{list.length}</span>}
         </h2>
         <button
@@ -108,8 +112,8 @@ export default function BranchSidebar({
           className="icon-btn"
           onClick={onCreate}
           disabled={busy || !canWrite}
-          title={canWrite ? "新建分支" : "git 不可用或版本过低"}
-          aria-label="新建分支"
+          title={canWrite ? t("branch.create") : t("branch.writeDisabled")}
+          aria-label={t("branch.create")}
         >
           <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
             <path
@@ -124,7 +128,7 @@ export default function BranchSidebar({
 
       {list.length === 0 ? (
         <p className="sidebar-empty">
-          {branches ? "没有本地分支（空仓库）" : "读取中…"}
+          {branches ? t("branch.empty") : t("branch.loading")}
         </p>
       ) : (
         <ul className="branch-list">
@@ -143,10 +147,10 @@ export default function BranchSidebar({
                   disabled={busy || isHead || !canWrite}
                   title={
                     isHead
-                      ? "当前分支"
+                      ? t("branch.current")
                       : canWrite
-                        ? `切换到 ${branch.name}`
-                        : "git 不可用或版本过低"
+                        ? t("branch.switchTo", { name: branch.name })
+                        : t("branch.writeDisabled")
                   }
                 >
                   <span className="branch-icon">
@@ -169,8 +173,8 @@ export default function BranchSidebar({
                     className="icon-btn"
                     onClick={() => onRename(branch.name)}
                     disabled={busy || !canWrite}
-                    title={`重命名 ${branch.name}`}
-                    aria-label={`重命名 ${branch.name}`}
+                    title={t("branch.rename", { name: branch.name })}
+                    aria-label={t("branch.rename", { name: branch.name })}
                   >
                     <Pencil />
                   </button>
@@ -180,9 +184,11 @@ export default function BranchSidebar({
                     onClick={() => onDelete(branch.name)}
                     disabled={busy || isHead || !canWrite}
                     title={
-                      isHead ? "不能删除当前分支" : `删除 ${branch.name}`
+                      isHead
+                        ? t("branch.cannotDeleteCurrent")
+                        : t("branch.delete", { name: branch.name })
                     }
-                    aria-label={`删除 ${branch.name}`}
+                    aria-label={t("branch.delete", { name: branch.name })}
                   >
                     <Trash />
                   </button>
@@ -197,13 +203,15 @@ export default function BranchSidebar({
         {gitEnv ? (
           <span
             className={gitEnv.meetsMinimum ? "git-env" : "git-env git-env-warn"}
-            title={`${gitEnv.path}${gitEnv.meetsMinimum ? "" : "（低于 2.30，写操作已禁用）"}`}
+            title={`${gitEnv.path}${
+              gitEnv.meetsMinimum ? "" : ` (${t("git.belowMinimum")})`
+            }`}
           >
             git {gitEnv.version}
-            {!gitEnv.meetsMinimum && " · 只读"}
+            {!gitEnv.meetsMinimum && ` · ${t("git.readonly")}`}
           </span>
         ) : (
-          <span className="git-env git-env-warn">未检测到 git</span>
+          <span className="git-env git-env-warn">{t("git.undetected")}</span>
         )}
       </div>
     </aside>

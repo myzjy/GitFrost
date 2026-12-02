@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*", "src-tauri"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"
@@ -14,7 +14,8 @@ serde_json = "1.0.154"
 thiserror = "2.0.21"
 
 [profile.dev]
-# 依赖用 opt-level 1 编译：git2 / libgit2 在 debug 下慢到不可用，这是 Git 客户端的通例
+# Dependencies compile at opt-level 1: git2 / libgit2 are unusably slow in a
+# plain debug build, which is the norm for Git clients.
 opt-level = 1
 
 [profile.dev.package."*"]

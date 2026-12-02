@@ -1,12 +1,13 @@
-//! git CLI 执行器：**所有写路径的唯一出口**。
+//! git CLI runner: **the only exit point for every write path**.
 //!
-//! 为什么写操作不走 libgit2（红线 R2）：libgit2 不执行 Git hooks，且 LFS filter
-//! 与 `commit.gpgsign` 都要自己实现。写操作交给用户机器上的 git，这些行为天然正确。
+//! Why writes never go through libgit2 (red line R2): libgit2 does not run Git
+//! hooks, and LFS filters plus `commit.gpgsign` would have to be reimplemented.
+//! Delegating writes to the user's own git keeps all of that correct for free.
 //!
-//! 三条例行约束：
-//! - 强制 `-c core.quotepath=false`：否则中文路径会被转义成 `\344\275\240`
-//! - 强制 `LC_ALL=C`：git 的报错文案要做关键字匹配，不能被本地化
-//! - 强制 `GIT_TERMINAL_PROMPT=0`：GUI 里没有终端，等待输入就是永久挂起
+//! Three standing constraints:
+//! - Force `-c core.quotepath=false`: otherwise CJK paths get escaped into `\344\275\240`
+//! - Force `LC_ALL=C`: git error text is matched by keyword and must not be localized
+//! - Force `GIT_TERMINAL_PROMPT=0`: a GUI has no terminal, so waiting for input hangs forever
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,14 +16,16 @@ use gitfrost_ipc::{ErrCode, GitEnv, IpcError, IpcResult};
 
 use crate::{GitVersion, MINIMUM_GIT};
 
-/// Windows：不弹控制台窗口（GUI 进程 spawn 子进程的默认行为是弹黑框）。
+/// Windows: do not pop a console window (a GUI spawning a child process flashes
+/// a black box by default).
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// 定位 git 可执行文件。
+/// Locates the git executable.
 ///
-/// 优先用显式路径（设置页里手动指定的），否则在 PATH 里找。
-/// 找不到时返回 `git` 字面量，让 spawn 自己报 NotFound —— 由调用方映射成 GitMissing。
+/// An explicit path (configured in settings) wins; otherwise PATH is searched.
+/// When nothing is found the literal `git` is returned so `spawn` reports
+/// NotFound itself, which the caller maps to GitMissing.
 pub fn resolve_git(explicit: Option<&Path>) -> PathBuf {
     if let Some(path) = explicit {
         if !path.as_os_str().is_empty() {
@@ -63,9 +66,9 @@ fn base_command(git: &Path) -> Command {
     cmd
 }
 
-/// 探测 git 环境（版本、路径、是否满足写操作下限）。
+/// Probes the git runtime (version, path, whether the write minimum is met).
 ///
-/// 只读功能不依赖它；写操作前必须调用。
+/// Read-only features do not depend on it; every write path must call it first.
 pub fn detect_git(explicit: Option<&Path>) -> IpcResult<GitEnv> {
     let git = resolve_git(explicit);
 
@@ -73,11 +76,11 @@ pub fn detect_git(explicit: Option<&Path>) -> IpcResult<GitEnv> {
         if err.kind() == std::io::ErrorKind::NotFound {
             IpcError::new(
                 ErrCode::GitMissing,
-                format!("未找到 git 可执行文件（{}）", git.display()),
+                format!("git executable not found ({})", git.display()),
             )
-            .with_hint("安装 Git 后重启 GitFrost；或在本机已安装的情况下手动指定 git 路径")
+            .with_hint("install Git and restart GitFrost, or point GitFrost at an existing git executable")
         } else {
-            IpcError::new(ErrCode::Internal, format!("执行 git 失败：{err}"))
+            IpcError::new(ErrCode::Internal, format!("failed to run git: {err}"))
         }
     })?;
 
@@ -85,7 +88,7 @@ pub fn detect_git(explicit: Option<&Path>) -> IpcResult<GitEnv> {
     let version = GitVersion::parse(&stdout).ok_or_else(|| {
         IpcError::new(
             ErrCode::GitMissing,
-            format!("无法从输出解析 git 版本：{}", stdout.trim()),
+            format!("cannot parse git version from output: {}", stdout.trim()),
         )
     })?;
 
@@ -96,22 +99,27 @@ pub fn detect_git(explicit: Option<&Path>) -> IpcResult<GitEnv> {
     })
 }
 
-/// 写操作前置检查：git 存在且版本达标（风险 R9 的落地）。
+/// Precondition check for write operations: git exists and meets the minimum
+/// version (the concrete mitigation for risk R9).
 pub fn ensure_write_ready() -> IpcResult<GitEnv> {
     let env = detect_git(None)?;
     if !env.meets_minimum {
         return Err(IpcError::new(
             ErrCode::GitMissing,
-            format!("git {} 低于写操作要求的最低版本 {MINIMUM_GIT}", env.version),
+            format!(
+                "git {} is older than the minimum required for writes: {MINIMUM_GIT}",
+                env.version
+            ),
         )
-        .with_hint("升级 git 到 2.30 或更高；升级前只读功能仍可用"));
+        .with_hint("upgrade git to 2.30 or newer; read-only features keep working until then"));
     }
     Ok(env)
 }
 
-/// 在 `cwd` 下执行一条 git 命令，成功返回 stdout。
+/// Runs one git command inside `cwd` and returns stdout on success.
 ///
-/// 失败时把 stderr 映射成带 `code` 的 `IpcError` —— 前端只按 code 分支。
+/// On failure the stderr is mapped into an `IpcError` carrying a `code` — the
+/// frontend branches on that code only.
 pub fn run_git(cwd: &Path, args: &[&str]) -> IpcResult<String> {
     let git = resolve_git(None);
 
@@ -125,11 +133,11 @@ pub fn run_git(cwd: &Path, args: &[&str]) -> IpcResult<String> {
             if err.kind() == std::io::ErrorKind::NotFound {
                 IpcError::new(
                     ErrCode::GitMissing,
-                    format!("未找到 git 可执行文件（{}）", git.display()),
+                    format!("git executable not found ({})", git.display()),
                 )
-                .with_hint("安装 Git 后重启 GitFrost")
+                .with_hint("install Git and restart GitFrost")
             } else {
-                IpcError::new(ErrCode::Internal, format!("执行 git 失败：{err}"))
+                IpcError::new(ErrCode::Internal, format!("failed to run git: {err}"))
             }
         })?;
 
@@ -141,35 +149,41 @@ pub fn run_git(cwd: &Path, args: &[&str]) -> IpcResult<String> {
     Err(map_stderr(&stderr))
 }
 
-/// 把 git 的 stderr 映射成错误码。
+/// Maps git stderr into an error code.
 ///
-/// 这是整套写路径里唯一「依赖文案」的地方 —— 所以 `base_command` 强制 `LC_ALL=C`。
-/// 匹配顺序有讲究：`already exists` 必须排在 `does not exist` 之前，
-/// 否则删除不存在分支时会被误判。
+/// This is the only place in the whole write path that depends on message text —
+/// which is exactly why `base_command` forces `LC_ALL=C`.
+/// Match order matters: `already exists` has to come before `does not exist`,
+/// otherwise deleting a missing branch would be misclassified.
 pub fn map_stderr(stderr: &str) -> IpcError {
     let text = stderr.trim();
     let first_line = text
         .lines()
         .find(|line| !line.trim().is_empty())
-        .unwrap_or("git 命令执行失败")
+        .unwrap_or("git command failed")
         .trim()
         .to_string();
 
     let lower = text.to_ascii_lowercase();
 
     let (code, hint) = if lower.contains("not a git repository") {
-        (ErrCode::NotARepo, Some("请选择包含 .git 的目录"))
+        (
+            ErrCode::NotARepo,
+            Some("pick the directory that contains .git"),
+        )
     } else if lower.contains("already exists") {
-        (ErrCode::AlreadyExists, Some("换一个名称再试"))
+        (ErrCode::AlreadyExists, Some("try a different name"))
     } else if lower.contains("not fully merged") {
         (
             ErrCode::NotMerged,
-            Some("该分支有未合入的提交；确认丢弃这些提交时用强制删除"),
+            Some("the branch has unmerged commits; use force delete to discard them"),
         )
     } else if lower.contains("checked out at") || lower.contains("used by worktree") {
         (
             ErrCode::CurrentBranch,
-            Some("该分支正在被当前工作区使用，先切换到其它分支"),
+            Some(
+                "the branch is in use by the current working tree; switch to another branch first",
+            ),
         )
     } else if lower.contains("would be overwritten")
         || lower.contains("commit your changes or stash")
@@ -177,7 +191,7 @@ pub fn map_stderr(stderr: &str) -> IpcError {
     {
         (
             ErrCode::DirtyWorktree,
-            Some("先提交或 stash 本地改动，再切换分支"),
+            Some("commit or stash local changes before switching branches"),
         )
     } else if lower.contains("not a valid object name")
         || lower.contains("invalid reference")
@@ -185,11 +199,16 @@ pub fn map_stderr(stderr: &str) -> IpcError {
         || lower.contains("no such branch")
         || lower.contains("does not exist")
     {
-        (ErrCode::BranchNotFound, Some("确认分支名拼写是否正确"))
-    } else if lower.contains("not a valid branch name") || lower.contains("is not a valid branch name") {
+        (
+            ErrCode::BranchNotFound,
+            Some("check the spelling of the branch name"),
+        )
+    } else if lower.contains("not a valid branch name")
+        || lower.contains("is not a valid branch name")
+    {
         (
             ErrCode::InvalidName,
-            Some("分支名不能含空格、`..`、`~`、`^`、`:`、`?`、`*`、`[`、`\\` 等字符"),
+            Some("branch names cannot contain spaces, `..`, `~`, `^`, `:`, `?`, `*`, `[`, `\\`"),
         )
     } else {
         (ErrCode::Internal, None)
@@ -222,9 +241,7 @@ mod tests {
 
     #[test]
     fn maps_current_branch_delete() {
-        let err = map_stderr(
-            "error: cannot delete branch 'main' checked out at 'D:/repo'",
-        );
+        let err = map_stderr("error: cannot delete branch 'main' checked out at 'D:/repo'");
         assert!(matches!(err.code, ErrCode::CurrentBranch));
     }
 
@@ -235,8 +252,9 @@ mod tests {
         );
         assert!(matches!(err.code, ErrCode::DirtyWorktree));
         assert_eq!(
-            err.message, "error: Your local changes to the following files would be overwritten by checkout:",
-            "多行 stderr 只取第一行作为 message"
+            err.message,
+            "error: Your local changes to the following files would be overwritten by checkout:",
+            "multi-line stderr keeps only the first line as message"
         );
     }
 

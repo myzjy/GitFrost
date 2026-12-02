@@ -1,9 +1,9 @@
 {
   "name": "gitfrost",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
-  "description": "GitFrost — 跨平台 Git 桌面客户端",
+  "description": "GitFrost — cross-platform Git desktop client",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

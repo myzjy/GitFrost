@@ -1,11 +1,12 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import "./i18n";
 import "./styles.css";
 
 const container = document.getElementById("root");
 if (!container) {
-  throw new Error("找不到 #root 挂载点，index.html 被改坏了");
+  throw new Error("Could not find the #root mount point; index.html looks broken");
 }
 
 createRoot(container).render(

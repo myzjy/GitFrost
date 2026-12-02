@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { t, useLocale, type MessageKey } from "../i18n";
+import { localizeError } from "../lib/errors";
 import type { IpcError } from "../lib/ipc";
 
 export type BranchDialogMode = "create" | "rename" | "delete";
@@ -12,9 +14,9 @@ export interface BranchDialogResult {
 
 interface Props {
   mode: BranchDialogMode;
-  /** rename / delete 的目标分支 */
+  /** Branch targeted by rename / delete */
   target: string | null;
-  /** create 时的默认起点提示 */
+  /** Default start point hint for create */
   currentBranch: string | null;
   busy: boolean;
   error: IpcError | null;
@@ -22,10 +24,16 @@ interface Props {
   onSubmit: (result: BranchDialogResult) => void;
 }
 
-const TITLES: Record<BranchDialogMode, string> = {
-  create: "新建分支",
-  rename: "重命名分支",
-  delete: "删除分支",
+const TITLE_KEYS: Record<BranchDialogMode, MessageKey> = {
+  create: "dialog.createTitle",
+  rename: "dialog.renameTitle",
+  delete: "dialog.deleteTitle",
+};
+
+const SUBMIT_KEYS: Record<BranchDialogMode, MessageKey> = {
+  create: "dialog.create",
+  rename: "dialog.rename",
+  delete: "dialog.delete",
 };
 
 export default function BranchDialog({
@@ -42,8 +50,10 @@ export default function BranchDialog({
   const [checkout, setCheckout] = useState(true);
   const [force, setForce] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  // Re-render labels when the locale changes while the dialog is open.
+  useLocale();
 
-  // 打开时聚焦输入框；delete 模式没有输入框，聚焦取消按钮
+  // Focus the input on open; delete mode has no input, so focus stays on cancel.
   useEffect(() => {
     inputRef.current?.focus();
     if (mode === "rename" && inputRef.current) {
@@ -60,7 +70,7 @@ export default function BranchDialog({
   }, [busy, onCancel]);
 
   const isDelete = mode === "delete";
-  const submitLabel = isDelete ? "删除" : mode === "rename" ? "重命名" : "创建";
+  const errorText = error ? localizeError(error) : null;
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -81,17 +91,21 @@ export default function BranchDialog({
       }}
     >
       <form className="modal" onSubmit={submit}>
-        <h3>{TITLES[mode]}</h3>
+        <h3>{t(TITLE_KEYS[mode])}</h3>
 
         {isDelete ? (
           <p className="modal-lede">
-            即将删除分支 <code>{target}</code>。未合入的分支默认拒绝删除，
-            确认丢弃其提交时勾选强制删除。
+            {t("dialog.deleteLedePrefix")} <code>{target}</code>
+            {t("dialog.deleteLedeSuffix")}
           </p>
         ) : (
           <>
             <label className="field">
-              <span>{mode === "rename" ? "新名称" : "分支名"}</span>
+              <span>
+                {mode === "rename"
+                  ? t("dialog.newName")
+                  : t("dialog.branchName")}
+              </span>
               <input
                 ref={inputRef}
                 value={name}
@@ -107,7 +121,10 @@ export default function BranchDialog({
               <>
                 <label className="field">
                   <span>
-                    起点 <span className="field-hint">留空 = 当前 HEAD</span>
+                    {t("dialog.startPoint")}{" "}
+                    <span className="field-hint">
+                      {t("dialog.startPointHint")}
+                    </span>
                   </span>
                   <input
                     value={startPoint}
@@ -126,7 +143,7 @@ export default function BranchDialog({
                     onChange={(event) => setCheckout(event.target.checked)}
                     disabled={busy}
                   />
-                  <span>创建后立即切换</span>
+                  <span>{t("dialog.checkoutNow")}</span>
                 </label>
               </>
             )}
@@ -141,15 +158,17 @@ export default function BranchDialog({
               onChange={(event) => setForce(event.target.checked)}
               disabled={busy}
             />
-            <span>强制删除（丢弃未合入的提交）</span>
+            <span>{t("dialog.forceDelete")}</span>
           </label>
         )}
 
-        {error && (
+        {errorText && (
           <p className="modal-error">
-            <strong>{error.code}</strong>
-            <span>{error.message}</span>
-            {error.hint && <span className="hint">{error.hint}</span>}
+            <strong>{errorText.message}</strong>
+            {errorText.detail && errorText.detail !== errorText.message && (
+              <span className="detail">{errorText.detail}</span>
+            )}
+            {errorText.hint && <span className="hint">{errorText.hint}</span>}
           </p>
         )}
 
@@ -160,14 +179,14 @@ export default function BranchDialog({
             onClick={onCancel}
             disabled={busy}
           >
-            取消
+            {t("dialog.cancel")}
           </button>
           <button
             type="submit"
             className={`btn ${isDelete ? "btn-danger" : "btn-primary"}`}
             disabled={busy || (!isDelete && name.trim().length === 0)}
           >
-            {busy ? "处理中…" : submitLabel}
+            {busy ? t("dialog.working") : t(SUBMIT_KEYS[mode])}
           </button>
         </div>
       </form>
