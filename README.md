@@ -107,6 +107,28 @@ npm run tauri build    # 产出可安装的桌面程序
 | **P1 对标 Fork** | merge / rebase / cherry-pick · 三方冲突解决器 · stash / tag · blame · 交互式 rebase · 多仓库 tab · GitHub / GitLab 集成 · commit-graph 加速 |
 | **P2 打磨** | gix 只读后端 · 图片 diff · 主题与键位 · 自动更新 · 三端安装包 |
 
+## 版本与发布
+
+版本号写在两处且必须一致：`Cargo.toml` 的 `workspace.package.version` 与 `package.json` 的 `version`。
+
+| 版本 | 含义 |
+|---|---|
+| 0.1.x | **P0 阶段**（当前，v0.1.0 = 骨架 + 仓库打开） |
+| 0.2.0 | P0 完成，可替代日常提交循环 |
+| 0.3.0 | P1 完成，功能面对标 Fork 主体 |
+| 1.0.0 | P2 完成，三端安装包齐备、可对外分发 |
+
+阶段内每完成一项功能递增 patch（v0.1.1、v0.1.2…），进入下一阶段时递增 minor 并把 patch 归零。
+
+打 tag 前确认三件事：`cargo check` 零警告、`cargo test` 全绿、`ChangeLog.txt` 已记下本次改动。
+
+```bash
+git tag -a v0.1.0 -F tag-message.txt    # 注解 tag，message 写本版主要内容与已知限制
+git push origin main --follow-tags
+```
+
+用**注解 tag 而非轻量 tag**：`git describe` 依赖它，GitHub Releases 也能直接取到 message。
+
 ## 文档
 
 - 技术方案 v0.2：<https://www.yuque.com/hualawuhen-civn2/qvg4dp/gitfrost-01-tech-design>
