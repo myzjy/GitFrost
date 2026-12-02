@@ -1,0 +1,29 @@
+# 统一换行：源码一律 LF，Windows 脚本保留 CRLF
+* text=auto eol=lf
+
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+*.ps1  text eol=crlf
+
+# 二进制资产（防止 Git 当文本处理导致体积膨胀或损坏）
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.icns  binary
+*.webp  binary
+*.woff  binary
+*.woff2 binary
+*.ttf   binary
+*.otf   binary
+*.pdf   binary
+*.zip   binary
+*.dmg   binary
+*.exe   binary
+*.msi   binary
+
+# 语言统计（避免 lock 文件污染 Linguist 比例）
+Cargo.lock     linguist-generated=true
+package-lock.json linguist-generated=true
+pnpm-lock.yaml    linguist-generated=true
