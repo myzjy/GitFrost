@@ -12,6 +12,86 @@ GitFrost ChangeLog
 
 
 ================================================================================
+2026-12-02 · v0.2.0 · P0 收尾：提交 · 远程同步 · 设置页
+================================================================================
+关联需求：TAPD 1156916001001000293（GitFrost 项目立项）· P0 子单 1156916001001000294
+标签：v0.2.0
+
+[新增] crates/gitfrost-git/commit.rs —— 提交
+       · 走 git commit -F -，消息从 stdin 进：多行、中文、以 # 开头的行
+         都不需要 quoting，也不会有命令行长度上限
+       · 钩子（pre-commit / commit-msg）、commit.gpgsign、core.hooksPath、
+         LFS 全部按仓库自己的配置生效 —— 这是「写走 CLI」那条红线的兑现；
+         用 libgit2 提交等于绕过团队流程
+       · amend 复用同一条路径（追加 --amend，保留作者与时间）
+       · 成功后用 git2 回读 oid / 短 sha / 标题 / 分支，不解析 git 的 stdout
+[新增] crates/gitfrost-git/sync.rs —— fetch / pull / push
+       · stderr 逐行流式读取；git 的进度用 \r 刷新同一行，所以按字节同时切
+         \n 与 \r，不能只按行读
+       · 取消 = 真的 kill 子进程（取消令牌 + 120ms 轮询）。GUI 卡在死网络上
+         和崩溃对用户没区别
+       · pull 只做 --ff-only：P0 没有合并 / 变基界面，分叉时宁可返回 diverged
+         也不在背后造一个 merge commit
+       · push 首次推送自动 --set-upstream；--force-with-lease 引擎层已就位
+       · 结束后用 git2 回读 upstream / ahead / behind 填充报告；
+         报告只留有人味的行（百分比进度与 Total 行过滤掉）
+[新增] cli.rs：run_git_stream（双管道逐行读 + 取消）、map_failure、
+       configured git 全局槽、git_candidates
+       · configured 槽是进程级全局：设置页改完路径立刻对所有写路径生效，
+         不必把 settings 穿进每一层调用
+       · git_candidates 扫 PATH 与常见安装位置（Program Files / Scoop /
+         Chocolatey），每个候选都真的执行一次 --version 才算数，
+         避免把坏的 shim 列给用户
+[新增] 9 个错误码：nothingToCommit / emptyMessage / hookRejected /
+       identityMissing / diverged / rejected / authFailed / detachedHead / busy
+[新增] 命令 commit_create / commit_last_message / remote_fetch / remote_pull /
+       remote_push / sync_cancel / settings_read / settings_write / git_candidates
+[新增] src-tauri/settings.rs —— settings.json 落在平台配置目录；
+       文件缺失、损坏或含未知字段一律回落默认值，设置不能挡住启动
+[新增] src/components/CommitBox.tsx —— 提交框（更改列底部）
+       · Ctrl/Cmd+Enter 提交；没暂存 / 消息为空时按钮直接禁用
+       · 钩子拒绝、身份未配置这类「改完就能重试」的错误留在框内，不弹 toast
+       · 勾选 amend 自动填入上一条提交信息，且只在草稿为空时填 —— 不覆盖输入
+[新增] src/components/SyncBar.tsx —— 远程条
+       · 分支 / ahead-behind / 三个操作；运行中换成流式进度 + 取消
+[新增] src/components/SettingsDialog.tsx —— 设置
+       · git 路径可手填、可浏览、可从本机检测结果里挑；
+         保存前由后端真的跑一次 --version，非法路径不会写进配置
+       · 「用 PATH」一键清空，回到自动查找
+[新增] IPC：CommitResult / SyncKind / SyncReport / ProgressEvent / Settings /
+       GitCandidate；进度事件 sync:progress 带 taskId，只渲染本窗口发起的任务
+
+[变更] App：提交 / 同步之后统一走 afterHistoryChange 刷新仓库、分支、变更、
+       提交图与 diff —— 局部刷新是面板之间开始互相打脸的第一步
+[变更] 工作区布局：仓库打开后多一条远程操作条，更改列底部固定提交框
+[变更] 语言包中英各补 45 条（提交 / 同步 / 设置 / 9 个新错误码）
+[变更] 版本号 0.1.4 → 0.2.0（P0 完成）
+
+[修复] 提交失败时错误码错位：git commit 把 "nothing to commit" 打在 **stdout**，
+       stderr 只剩 warning，原本只映射 stderr 会把「没东西可提交」报成内部
+       错误。新增 map_failure：先认 stderr，认不出再认 stdout，两边都不认才
+       取有内容的那一侧 —— 本次真实踩到的坑，已加单测
+[修复] git pull 在无上游分支时的报错补映射（no tracking information →
+       notFound + 提示先推送），原先会落到 internal
+
+已知限制：
+  - pull 只支持快进，分叉需要合并 / 变基（P1）
+  - push 的 --force-with-lease 引擎支持但 UI 未开放（拒绝时的提示让用户去终端）
+  - 认证依赖 git 自己的凭据助手 / SSH，GitFrost 不弹密码框
+  - 设置只有 git 路径一项；主题、代理等留到后续
+  - 提交框不做提交信息模板 / 历史提示（P1）
+
+[验证] cargo test --workspace → 89 passed（git 70 + diff 13 + graph 6）
+       cargo check --workspace --all-targets → 零警告
+       tsc --noEmit → 0 错误；vite build → 284 KB JS / 24 KB CSS
+
+为什么这么做：P0 的目标是「能替代日常提交循环」，也就是 看状态 → 暂存 →
+提交 → 推送。前三步在 v0.1.4 已经走通，这版补上最后两步，并让所有远程操作
+都能看见进度、都能取消。一个看不见进度又停不下来的 Git GUI，用户第二次就
+不敢用它推代码 —— 这条体验底线比支持多少命令重要。
+
+
+================================================================================
 2026-12-02 · v0.1.4 · P0-4 变更列表、diff 查看与 hunk 级暂存
 ================================================================================
 关联需求：TAPD 1156916001001000293（GitFrost 项目立项）· P0 子单 1156916001001000294

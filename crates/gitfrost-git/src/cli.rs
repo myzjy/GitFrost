@@ -9,10 +9,14 @@
 //! - Force `LC_ALL=C`: git error text is matched by keyword and must not be localized
 //! - Force `GIT_TERMINAL_PROMPT=0`: a GUI has no terminal, so waiting for input hangs forever
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, OnceLock, RwLock};
+use std::time::Duration;
 
-use gitfrost_ipc::{ErrCode, GitEnv, IpcError, IpcResult};
+use gitfrost_ipc::{ErrCode, GitCandidate, GitEnv, IpcError, IpcResult};
 
 use crate::{GitVersion, MINIMUM_GIT};
 
@@ -21,16 +25,42 @@ use crate::{GitVersion, MINIMUM_GIT};
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Process-wide override for the git executable.
+///
+/// The configured path lives in a global slot instead of being threaded through
+/// every call: every write path needs it, it changes at most once per session,
+/// and a settings change has to take effect for code that is already running.
+static CONFIGURED_GIT: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+
+fn configured_slot() -> &'static RwLock<Option<PathBuf>> {
+    CONFIGURED_GIT.get_or_init(|| RwLock::new(None))
+}
+
+/// Applies the git path from the settings file: at startup and after a save.
+pub fn set_configured_git(path: Option<PathBuf>) {
+    if let Ok(mut slot) = configured_slot().write() {
+        *slot = path.filter(|candidate| !candidate.as_os_str().is_empty());
+    }
+}
+
+/// Reads back the configured path (None means "search PATH").
+pub fn configured_git() -> Option<PathBuf> {
+    configured_slot().read().ok().and_then(|slot| slot.clone())
+}
+
 /// Locates the git executable.
 ///
-/// An explicit path (configured in settings) wins; otherwise PATH is searched.
-/// When nothing is found the literal `git` is returned so `spawn` reports
-/// NotFound itself, which the caller maps to GitMissing.
+/// An explicit path wins, then the configured one, then PATH. When nothing is
+/// found the literal `git` is returned so `spawn` reports NotFound itself, which
+/// the caller maps to GitMissing.
 pub fn resolve_git(explicit: Option<&Path>) -> PathBuf {
     if let Some(path) = explicit {
         if !path.as_os_str().is_empty() {
             return path.to_path_buf();
         }
+    }
+    if let Some(path) = configured_git() {
+        return path;
     }
     find_in_path("git").unwrap_or_else(|| PathBuf::from("git"))
 }
@@ -116,6 +146,90 @@ pub fn ensure_write_ready() -> IpcResult<GitEnv> {
     Ok(env)
 }
 
+/// git executables found on this machine, best first, for the settings page.
+///
+/// Every candidate is actually executed, so the UI shows a real version instead
+/// of a path that may be a broken shim.
+pub fn git_candidates() -> Vec<GitCandidate> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    if let Some(found) = find_in_path("git") {
+        paths.push(found);
+    }
+    paths.extend(well_known_git_paths());
+    if let Some(configured) = configured_git() {
+        paths.push(configured);
+    }
+
+    let mut seen: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for path in paths {
+        let key = path.to_string_lossy().to_ascii_lowercase();
+        if seen.contains(&key) {
+            continue;
+        }
+        // Only executable files are worth reporting; a missing path is normal.
+        if !path.is_file() {
+            continue;
+        }
+        seen.push(key);
+        let Ok(env) = detect_git(Some(&path)) else {
+            continue;
+        };
+        out.push(GitCandidate {
+            path: env.path,
+            version: env.version,
+            meets_minimum: env.meets_minimum,
+        });
+    }
+    out
+}
+
+/// Traditional install locations, checked after PATH so a normal install wins.
+fn well_known_git_paths() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+
+    #[cfg(windows)]
+    {
+        for var in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
+            if let Some(base) = std::env::var_os(var) {
+                let base = PathBuf::from(base);
+                out.push(base.join("Git").join("cmd").join("git.exe"));
+                out.push(
+                    base.join("Programs")
+                        .join("Git")
+                        .join("cmd")
+                        .join("git.exe"),
+                );
+            }
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            out.push(
+                PathBuf::from(profile)
+                    .join("scoop")
+                    .join("shims")
+                    .join("git.exe"),
+            );
+        }
+        if let Some(data) = std::env::var_os("ProgramData") {
+            out.push(
+                PathBuf::from(data)
+                    .join("chocolatey")
+                    .join("bin")
+                    .join("git.exe"),
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        out.push(PathBuf::from("/usr/bin/git"));
+        out.push(PathBuf::from("/usr/local/bin/git"));
+        out.push(PathBuf::from("/opt/homebrew/bin/git"));
+    }
+
+    out
+}
+
 /// Runs one git command inside `cwd` and returns stdout on success.
 ///
 /// On failure the stderr is mapped into an `IpcError` carrying a `code` — the
@@ -126,11 +240,144 @@ pub fn run_git(cwd: &Path, args: &[&str]) -> IpcResult<String> {
 
 /// Runs git with a payload on stdin.
 ///
-/// Only `git apply` uses this today: hunk-level staging hands the patch to git
-/// on stdin rather than writing a temporary file (no cleanup on crash, no
-/// permission surprises in the temp directory).
+/// Only `git apply` and `git commit` use this: hunk-level staging hands the patch
+/// to git on stdin rather than writing a temporary file (no cleanup on crash, no
+/// permission surprises in the temp directory), and a commit message goes the
+/// same way so hooks see exactly what the user typed.
 pub fn run_git_input(cwd: &Path, args: &[&str], stdin: &str) -> IpcResult<String> {
     exec(cwd, args, Some(stdin))
+}
+
+/// Combined output of a streamed git run.
+pub struct StreamOutput {
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Runs git and reports every stderr line while it happens.
+///
+/// Fetch / push progress arrives on stderr and is terminated by `\r` as often as
+/// by `\n`, so the reader splits on both. `cancel` is polled between lines: when
+/// it flips the child is killed, which is the only way to stop a transfer the
+/// user no longer wants.
+pub fn run_git_stream<F>(
+    cwd: &Path,
+    args: &[&str],
+    cancel: Option<&AtomicBool>,
+    mut on_line: F,
+) -> IpcResult<StreamOutput>
+where
+    F: FnMut(&str),
+{
+    let git = resolve_git(None);
+    let mut cmd = base_command(&git);
+    cmd.current_dir(cwd)
+        .arg("-c")
+        .arg("core.quotepath=false")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|err| spawn_error(&git, err))?;
+
+    let (tx, rx) = mpsc::channel::<(bool, String)>();
+    let mut readers = Vec::new();
+    if let Some(pipe) = child.stdout.take() {
+        readers.push(spawn_line_reader(pipe, false, tx.clone()));
+    }
+    if let Some(pipe) = child.stderr.take() {
+        readers.push(spawn_line_reader(pipe, true, tx.clone()));
+    }
+    // The reader threads own the senders; the local clone has to go or the loop
+    // would never observe a disconnect.
+    drop(tx);
+
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut cancelled = false;
+
+    loop {
+        match rx.recv_timeout(Duration::from_millis(120)) {
+            Ok((is_err, line)) => {
+                if is_err {
+                    on_line(&line);
+                    stderr.push_str(&line);
+                    stderr.push('\n');
+                } else {
+                    stdout.push_str(&line);
+                    stdout.push('\n');
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                    cancelled = true;
+                    let _ = child.kill();
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    let status = child.wait().map_err(|err| {
+        IpcError::new(ErrCode::Internal, format!("failed to wait for git: {err}"))
+    })?;
+    for reader in readers {
+        let _ = reader.join();
+    }
+
+    if cancelled {
+        return Err(
+            IpcError::new(ErrCode::Cancelled, "the operation was cancelled")
+                .with_hint("run it again when you are ready"),
+        );
+    }
+
+    if !status.success() {
+        return Err(map_failure(&stderr, &stdout));
+    }
+
+    Ok(StreamOutput { stdout, stderr })
+}
+
+/// Reads a pipe byte-wise and forwards complete lines, splitting on `\r` as well
+/// so progress updates are reported while they happen.
+fn spawn_line_reader<R: Read + Send + 'static>(
+    mut pipe: R,
+    is_err: bool,
+    tx: mpsc::Sender<(bool, String)>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut pending: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 2048];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => {
+                    for &byte in &chunk[..read] {
+                        if byte == b'\n' || byte == b'\r' {
+                            if pending.is_empty() {
+                                continue;
+                            }
+                            let line = String::from_utf8_lossy(&pending).into_owned();
+                            pending.clear();
+                            if tx.send((is_err, line)).is_err() {
+                                return;
+                            }
+                        } else {
+                            pending.push(byte);
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        if !pending.is_empty() {
+            let line = String::from_utf8_lossy(&pending).into_owned();
+            let _ = tx.send((is_err, line));
+        }
+    })
 }
 
 fn exec(cwd: &Path, args: &[&str], stdin: Option<&str>) -> IpcResult<String> {
@@ -183,12 +430,39 @@ fn spawn_error(git: &Path, err: std::io::Error) -> IpcError {
 }
 
 fn collect(output: Output) -> IpcResult<String> {
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        return Ok(stdout);
     }
 
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    Err(map_stderr(&stderr))
+    Err(map_failure(&stderr, &stdout))
+}
+
+/// Maps a failed run into an error code, looking at both streams.
+///
+/// Not every git failure explains itself on stderr: `git commit` prints
+/// "nothing to commit" on stdout and leaves stderr for warnings, so a stderr-only
+/// mapping would turn an easy fix into an internal error. stderr wins when it
+/// carries a recognizable code, because that is where the actionable text
+/// normally lives.
+fn map_failure(stderr: &str, stdout: &str) -> IpcError {
+    let from_stderr = map_stderr(stderr);
+    if !matches!(from_stderr.code, ErrCode::Internal) {
+        return from_stderr;
+    }
+
+    let from_stdout = map_stderr(stdout);
+    if !matches!(from_stdout.code, ErrCode::Internal) {
+        return from_stdout;
+    }
+
+    // Neither stream matched a known pattern: report whichever one has text.
+    if stderr.trim().is_empty() {
+        from_stdout
+    } else {
+        from_stderr
+    }
 }
 
 /// Maps git stderr into an error code.
@@ -222,6 +496,72 @@ pub fn map_stderr(stderr: &str) -> IpcError {
             ErrCode::NotFound,
             Some("the file is no longer changed; refresh the changes list"),
         )
+    } else if lower.contains("aborting commit due to empty commit message")
+        || lower.contains("empty commit message")
+    {
+        (
+            ErrCode::EmptyMessage,
+            Some("write a summary line before committing"),
+        )
+    } else if lower.contains("no changes added to commit")
+        || lower.contains("nothing added to commit")
+        || lower.contains("nothing to commit")
+    {
+        (
+            ErrCode::NothingToCommit,
+            Some("stage the changes you want to record first"),
+        )
+    } else if lower.contains("please tell me who you are")
+        || lower.contains("unable to auto-detect email address")
+        || lower.contains("empty ident name")
+    {
+        (
+            ErrCode::IdentityMissing,
+            Some("set user.name and user.email in git config, then retry"),
+        )
+    } else if lower.contains("hook")
+        && (lower.contains("failed")
+            || lower.contains("declined")
+            || lower.contains("refused")
+            || lower.contains("no-verify"))
+        // A protected branch is reported as "hook declined" by GitHub but is a
+        // permission problem, not a local hook; it must fall through to Rejected.
+        && !lower.contains("protected branch")
+    {
+        (
+            ErrCode::HookRejected,
+            Some(
+                "a repository hook rejected this operation; fix the reported problem, or use a terminal if you really must bypass it",
+            ),
+        )
+    } else if lower.contains("authentication failed")
+        || lower.contains("could not read username")
+        || lower.contains("could not read password")
+        || lower.contains("permission denied (publickey)")
+        || lower.contains("terminal prompts disabled")
+    {
+        (
+            ErrCode::AuthFailed,
+            Some(
+                "GitFrost cannot prompt for credentials: configure a credential helper or an SSH key",
+            ),
+        )
+    } else if lower.contains("non-fast-forward")
+        || lower.contains("fetch first")
+        || lower.contains("failed to push some refs")
+        || lower.contains("protected branch")
+    {
+        (
+            ErrCode::Rejected,
+            Some(
+                "the remote has commits you do not have locally; pull first, or force push with lease if you mean to overwrite them",
+            ),
+        )
+    } else if lower.contains("not possible to fast-forward") {
+        (
+            ErrCode::Diverged,
+            Some("the branch has diverged from upstream, so a fast-forward pull is not possible"),
+        )
     } else if lower.contains("not a git repository") {
         (
             ErrCode::NotARepo,
@@ -248,6 +588,11 @@ pub fn map_stderr(stderr: &str) -> IpcError {
         (
             ErrCode::DirtyWorktree,
             Some("commit or stash local changes before switching branches"),
+        )
+    } else if lower.contains("no tracking information") || lower.contains("no upstream branch") {
+        (
+            ErrCode::NotFound,
+            Some("this branch has no upstream yet; push it once to create the upstream"),
         )
     } else if lower.contains("not a valid object name")
         || lower.contains("invalid reference")
@@ -348,5 +693,92 @@ mod tests {
     fn maps_unknown_pathspec_to_not_found() {
         let err = map_stderr("error: pathspec 'gone.txt' did not match any file(s) known to git");
         assert!(matches!(err.code, ErrCode::NotFound));
+    }
+
+    #[test]
+    fn maps_nothing_staged() {
+        let err = map_stderr(
+            "On branch main\nnothing to commit, working tree clean",
+        );
+        assert!(matches!(err.code, ErrCode::NothingToCommit));
+        assert!(err.hint.is_some());
+    }
+
+    #[test]
+    fn maps_empty_message() {
+        let err = map_stderr("Aborting commit due to empty commit message.");
+        assert!(matches!(err.code, ErrCode::EmptyMessage));
+    }
+
+    #[test]
+    fn maps_missing_identity() {
+        let err = map_stderr(
+            "Author identity unknown\n\n*** Please tell me who you are.\n\nRun\n\n  git config --global user.email \"you@example.com\"\n",
+        );
+        assert!(matches!(err.code, ErrCode::IdentityMissing));
+    }
+
+    #[test]
+    fn maps_rejected_hook() {
+        let err = map_stderr("husky - pre-commit hook failed (add --no-verify to bypass)");
+        assert!(matches!(err.code, ErrCode::HookRejected));
+    }
+
+    #[test]
+    fn maps_protected_branch_to_rejected_not_hook() {
+        // GitHub words this as "hook declined"; it is a permission problem.
+        let err = map_stderr(
+            "remote: error: GH006: Protected branch update failed for refs/heads/main.\n! [remote rejected] main -> main (protected branch hook declined)",
+        );
+        assert!(
+            matches!(err.code, ErrCode::Rejected),
+            "protected branch must not be classified as a local hook"
+        );
+    }
+
+    #[test]
+    fn maps_push_rejection() {
+        let err = map_stderr(
+            " ! [rejected]        main -> main (non-fast-forward)\nerror: failed to push some refs to 'git@github.com:myzjy/GitFrost.git'",
+        );
+        assert!(matches!(err.code, ErrCode::Rejected));
+    }
+
+    #[test]
+    fn maps_auth_failure() {
+        let err = map_stderr("fatal: Authentication failed for 'https://github.com/myzjy/x.git/'");
+        assert!(matches!(err.code, ErrCode::AuthFailed));
+    }
+
+    #[test]
+    fn maps_diverged_pull() {
+        let err = map_stderr("fatal: Not possible to fast-forward, aborting.");
+        assert!(matches!(err.code, ErrCode::Diverged));
+    }
+
+    #[test]
+    fn maps_missing_upstream() {
+        let err = map_stderr(
+            "There is no tracking information for the current branch.\nPlease specify which branch you want to merge with.",
+        );
+        assert!(matches!(err.code, ErrCode::NotFound));
+        assert!(err.hint.is_some());
+    }
+
+    #[test]
+    fn reads_failure_text_from_stdout_when_stderr_is_empty() {
+        // `git commit` with an empty index writes this to stdout and exits 1.
+        let err = map_failure("", "On branch main\nnothing to commit, working tree clean\n");
+        assert!(matches!(err.code, ErrCode::NothingToCommit));
+        assert_eq!(err.message, "On branch main", "first line is the summary");
+    }
+
+    #[test]
+    fn prefers_a_recognizable_stderr_over_stdout() {
+        let err = map_failure(
+            "fatal: Authentication failed for 'https://example.com/x.git/'",
+            "some unrelated progress text",
+        );
+        assert!(matches!(err.code, ErrCode::AuthFailed));
     }
 }

@@ -2,17 +2,119 @@
 //! All business logic lives in `gitfrost-core` / `gitfrost-git`; nothing is
 //! implemented here.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tauri::Emitter;
 
 // Only names that do not clash with the command functions are imported; the
 // write paths are called fully qualified below.
 use gitfrost_git::{
     create_branch, delete_branch, detect_git, list_branches, open_repo, read_status, rename_branch,
-    switch_branch,
+    set_configured_git, switch_branch,
 };
 use gitfrost_ipc::{
-    AppInfo, BranchList, CommitPage, FileDiff, GitEnv, IpcResult, RepoInfo, WorktreeStatus,
+    AppInfo, BranchList, CommitPage, CommitResult, ErrCode, FileDiff, GitCandidate, GitEnv, IpcError,
+    IpcResult, ProgressEvent, RepoInfo, Settings, SyncReport, WorktreeStatus,
 };
+
+mod settings;
+
+/// Event name carrying one streamed line of sync progress.
+const SYNC_PROGRESS_EVENT: &str = "sync:progress";
+
+/// Minimum gap between two progress emissions.
+///
+/// git prints a progress line dozens of times per second; forwarding every one of
+/// them would make React re-render faster than the screen refreshes.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
+
+/// Cancel flags of the sync tasks currently running.
+///
+/// Keyed by the `taskId` the frontend generates, so a cancel command can reach the
+/// child process of a command that is already in flight.
+#[derive(Default)]
+struct SyncRegistry {
+    tasks: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+
+impl SyncRegistry {
+    fn register(&self, task_id: &str) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut tasks) = self.tasks.lock() {
+            tasks.insert(task_id.to_string(), flag.clone());
+        }
+        flag
+    }
+
+    fn release(&self, task_id: &str) {
+        if let Ok(mut tasks) = self.tasks.lock() {
+            tasks.remove(task_id);
+        }
+    }
+
+    fn cancel(&self, task_id: &str) -> bool {
+        let Ok(tasks) = self.tasks.lock() else {
+            return false;
+        };
+        match tasks.get(task_id) {
+            Some(flag) => {
+                flag.store(true, Ordering::Relaxed);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// Forwards git progress to the window, throttled.
+struct ProgressSink {
+    app: tauri::AppHandle,
+    task_id: String,
+    last_emit: Option<Instant>,
+    last_line: Option<String>,
+}
+
+impl ProgressSink {
+    fn new(app: tauri::AppHandle, task_id: String) -> Self {
+        Self {
+            app,
+            task_id,
+            last_emit: None,
+            last_line: None,
+        }
+    }
+
+    fn emit(&mut self, line: &str) {
+        if self.last_line.as_deref() == Some(line) {
+            return;
+        }
+
+        // Percentage lines are the noisy ones; everything else (a ref update, a
+        // hook message) is rare and worth showing immediately.
+        if line.contains('%') {
+            if let Some(last) = self.last_emit {
+                if last.elapsed() < PROGRESS_INTERVAL {
+                    return;
+                }
+            }
+        }
+
+        self.last_emit = Some(Instant::now());
+        self.last_line = Some(line.to_string());
+
+        let _ = self.app.emit(
+            SYNC_PROGRESS_EVENT,
+            ProgressEvent {
+                task_id: self.task_id.clone(),
+                line: line.to_string(),
+            },
+        );
+    }
+}
 
 /// Self-check command: confirms the frontend/backend link and runtime info.
 ///
@@ -34,9 +136,51 @@ fn app_info() -> IpcResult<AppInfo> {
 }
 
 /// Probes the user's git (version + path + whether the write minimum is met).
+///
+/// Honours the configured path from the settings file.
 #[tauri::command]
 fn git_detect() -> IpcResult<GitEnv> {
     detect_git(None)
+}
+
+/// Every git executable found on this machine, for the settings page.
+#[tauri::command]
+fn git_candidates() -> IpcResult<Vec<GitCandidate>> {
+    Ok(gitfrost_git::git_candidates())
+}
+
+/// Reads the persisted settings (defaults when the file does not exist yet).
+#[tauri::command]
+fn settings_read(app: tauri::AppHandle) -> IpcResult<Settings> {
+    Ok(settings::load(&app))
+}
+
+/// Validates and persists the settings, then applies them to the running process.
+///
+/// The git path is probed before it is stored: a typo must fail here, with the
+/// old working configuration still in place, instead of bricking every write path
+/// on the next launch.
+#[tauri::command]
+fn settings_write(app: tauri::AppHandle, settings: Settings) -> IpcResult<Settings> {
+    let configured = settings
+        .git_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty());
+
+    if let Some(path) = configured {
+        detect_git(Some(&PathBuf::from(path)))?;
+    }
+
+    let normalized = Settings {
+        git_path: configured.map(str::to_string),
+    };
+
+    settings::save(&app, &normalized)
+        .map_err(|err| IpcError::new(ErrCode::Internal, err))?;
+    set_configured_git(normalized.git_path.as_ref().map(PathBuf::from));
+
+    Ok(normalized)
 }
 
 /// Opens a repository (P0 item one).
@@ -148,13 +292,147 @@ fn unstage_hunk(path: String, file: String, hunk_index: u32) -> IpcResult<Worktr
     gitfrost_git::unstage_hunk(&PathBuf::from(path), &file, hunk_index)
 }
 
+/// Records the staged changes (P0 item five: commit).
+///
+/// Runs `git commit`, so hooks and signing behave exactly as configured in the
+/// repository. The message travels on stdin to keep multi-line text intact.
+#[tauri::command]
+fn commit_create(path: String, message: String, amend: bool) -> IpcResult<CommitResult> {
+    gitfrost_git::commit(&PathBuf::from(path), &message, amend)
+}
+
+/// Full message of HEAD, used to prefill an amend.
+#[tauri::command]
+fn commit_last_message(path: String) -> IpcResult<Option<String>> {
+    gitfrost_git::last_commit_message(&PathBuf::from(path))
+}
+
+/// Downloads new objects and prunes deleted remote branches (P0 item six).
+#[tauri::command]
+async fn remote_fetch(
+    app: tauri::AppHandle,
+    registry: tauri::State<'_, SyncRegistry>,
+    path: String,
+    remote: Option<String>,
+    task_id: String,
+) -> IpcResult<SyncReport> {
+    let cancel = registry.register(&task_id);
+    let worker_flag = cancel.clone();
+    let worker_app = app.clone();
+    let worker_task = task_id.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let mut sink = ProgressSink::new(worker_app, worker_task);
+        gitfrost_git::fetch(
+            Path::new(&path),
+            remote.as_deref(),
+            Some(&worker_flag),
+            |line| sink.emit(line),
+        )
+    })
+    .await
+    .map_err(join_error)?;
+
+    registry.release(&task_id);
+    result
+}
+
+/// Fast-forward pull from the configured upstream.
+#[tauri::command]
+async fn remote_pull(
+    app: tauri::AppHandle,
+    registry: tauri::State<'_, SyncRegistry>,
+    path: String,
+    remote: Option<String>,
+    branch: Option<String>,
+    task_id: String,
+) -> IpcResult<SyncReport> {
+    let cancel = registry.register(&task_id);
+    let worker_flag = cancel.clone();
+    let worker_app = app.clone();
+    let worker_task = task_id.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let mut sink = ProgressSink::new(worker_app, worker_task);
+        gitfrost_git::pull(
+            Path::new(&path),
+            remote.as_deref(),
+            branch.as_deref(),
+            Some(&worker_flag),
+            |line| sink.emit(line),
+        )
+    })
+    .await
+    .map_err(join_error)?;
+
+    registry.release(&task_id);
+    result
+}
+
+/// Pushes the current branch, wiring its upstream on first push.
+#[tauri::command]
+async fn remote_push(
+    app: tauri::AppHandle,
+    registry: tauri::State<'_, SyncRegistry>,
+    path: String,
+    remote: String,
+    branch: String,
+    set_upstream: bool,
+    force_with_lease: bool,
+    task_id: String,
+) -> IpcResult<SyncReport> {
+    let cancel = registry.register(&task_id);
+    let worker_flag = cancel.clone();
+    let worker_app = app.clone();
+    let worker_task = task_id.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let mut sink = ProgressSink::new(worker_app, worker_task);
+        gitfrost_git::push(
+            Path::new(&path),
+            &remote,
+            &branch,
+            set_upstream,
+            force_with_lease,
+            Some(&worker_flag),
+            |line| sink.emit(line),
+        )
+    })
+    .await
+    .map_err(join_error)?;
+
+    registry.release(&task_id);
+    result
+}
+
+/// Asks a running sync task to stop; it kills the child process on the next tick.
+#[tauri::command]
+fn sync_cancel(registry: tauri::State<'_, SyncRegistry>, task_id: String) -> IpcResult<bool> {
+    Ok(registry.cancel(&task_id))
+}
+
+fn join_error(err: tauri::Error) -> IpcError {
+    IpcError::new(ErrCode::Internal, format!("sync task failed: {err}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(SyncRegistry::default())
+        .setup(|app| {
+            // Apply the configured git path before the first command runs: every
+            // write path resolves it through a process-global slot.
+            let stored = settings::load(app.handle());
+            set_configured_git(stored.git_path.as_ref().map(PathBuf::from));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             app_info,
             git_detect,
+            git_candidates,
+            settings_read,
+            settings_write,
             repo_open,
             branch_list,
             branch_create,
@@ -167,7 +445,13 @@ pub fn run() {
             stage_paths,
             unstage_paths,
             stage_hunk,
-            unstage_hunk
+            unstage_hunk,
+            commit_create,
+            commit_last_message,
+            remote_fetch,
+            remote_pull,
+            remote_push,
+            sync_cancel
         ])
         .run(tauri::generate_context!())
         .expect("GitFrost failed to start");

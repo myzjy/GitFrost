@@ -1066,7 +1066,7 @@ dependencies = [
 
 [[package]]
 name = "gitfrost"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "gitfrost-git",
  "gitfrost-ipc",
@@ -1079,18 +1079,18 @@ dependencies = [
 
 [[package]]
 name = "gitfrost-core"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "gitfrost-diff"
-version = "0.1.4"
+version = "0.2.0"
 
 [[package]]
 name = "gitfrost-git"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "git2",
  "gitfrost-diff",
@@ -1100,11 +1100,11 @@ dependencies = [
 
 [[package]]
 name = "gitfrost-graph"
-version = "0.1.4"
+version = "0.2.0"
 
 [[package]]
 name = "gitfrost-ipc"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "serde",
 ]

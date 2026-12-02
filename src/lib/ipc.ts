@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 
 /**
@@ -26,7 +27,17 @@ export type IpcErrorCode =
   | "notMerged"
   | "dirtyWorktree"
   | "currentBranch"
-  | "invalidName";
+  | "invalidName"
+  | "outOfDate"
+  | "nothingToCommit"
+  | "emptyMessage"
+  | "hookRejected"
+  | "identityMissing"
+  | "diverged"
+  | "rejected"
+  | "authFailed"
+  | "detachedHead"
+  | "busy";
 
 /** Runtime info returned by the backend, used to verify the IPC link. */
 export interface AppInfo {
@@ -391,4 +402,142 @@ export function toIpcError(err: unknown): IpcError {
     return { code: "internal", message: err.message };
   }
   return { code: "internal", message: String(err) };
+}
+
+/** Picks a git executable from the filesystem (settings page). */
+export async function pickGitExecutable(title: string): Promise<string | null> {
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title,
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+/** Result of a successful commit. */
+export interface CommitResult {
+  oid: string;
+  shortOid: string;
+  summary: string;
+  branch: string | null;
+  /** True when the previous commit was rewritten instead of a new one added */
+  amended: boolean;
+}
+
+/** Records the staged changes, or rewrites HEAD when `amend` is set. */
+export function commitCreate(
+  path: string,
+  message: string,
+  amend: boolean,
+): Promise<CommitResult> {
+  return invoke<CommitResult>("commit_create", { path, message, amend });
+}
+
+/** Full message of HEAD, used to prefill an amend. */
+export function commitLastMessage(path: string): Promise<string | null> {
+  return invoke<string | null>("commit_last_message", { path });
+}
+
+export type SyncKind = "fetch" | "pull" | "push";
+
+/** Outcome of a fetch / pull / push. */
+export interface SyncReport {
+  kind: SyncKind;
+  remote: string;
+  branch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  /** Informational lines only; progress percentages are filtered out */
+  lines: string[];
+}
+
+/** One streamed progress line, pushed while a sync runs. */
+export interface ProgressEvent {
+  taskId: string;
+  line: string;
+}
+
+/** Downloads new objects and prunes deleted remote branches. */
+export function remoteFetch(
+  path: string,
+  remote: string | null,
+  taskId: string,
+): Promise<SyncReport> {
+  return invoke<SyncReport>("remote_fetch", { path, remote, taskId });
+}
+
+/** Fast-forward pull from the configured upstream. */
+export function remotePull(
+  path: string,
+  remote: string | null,
+  branch: string | null,
+  taskId: string,
+): Promise<SyncReport> {
+  return invoke<SyncReport>("remote_pull", { path, remote, branch, taskId });
+}
+
+/** Pushes the current branch, wiring its upstream on first push. */
+export function remotePush(
+  path: string,
+  remote: string,
+  branch: string,
+  setUpstream: boolean,
+  forceWithLease: boolean,
+  taskId: string,
+): Promise<SyncReport> {
+  return invoke<SyncReport>("remote_push", {
+    path,
+    remote,
+    branch,
+    setUpstream,
+    forceWithLease,
+    taskId,
+  });
+}
+
+/** Asks a running sync task to stop; it kills the child process on the next tick. */
+export function syncCancel(taskId: string): Promise<boolean> {
+  return invoke<boolean>("sync_cancel", { taskId });
+}
+
+/**
+ * Subscribes to streamed sync progress.
+ * Returns the unlisten handle: call it when the component unmounts, otherwise the
+ * listener leaks and a later task would see stale events.
+ */
+export function onSyncProgress(
+  handler: (event: ProgressEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<ProgressEvent>("sync:progress", (event) =>
+    handler(event.payload),
+  );
+}
+
+/** Persisted user settings. */
+export interface Settings {
+  /** Absolute path of the git executable; null means "search PATH" */
+  gitPath: string | null;
+}
+
+/** A git executable found on this machine. */
+export interface GitCandidate {
+  path: string;
+  version: string;
+  meetsMinimum: boolean;
+}
+
+/** Reads the persisted settings (defaults when no file exists yet). */
+export function settingsRead(): Promise<Settings> {
+  return invoke<Settings>("settings_read");
+}
+
+/** Validates and persists the settings. */
+export function settingsWrite(settings: Settings): Promise<Settings> {
+  return invoke<Settings>("settings_write", { settings });
+}
+
+/** Every git executable found on this machine, best first. */
+export function gitCandidates(): Promise<GitCandidate[]> {
+  return invoke<GitCandidate[]>("git_candidates");
 }

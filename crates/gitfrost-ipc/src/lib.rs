@@ -4,7 +4,7 @@
 //! (`snake_case` / `CamelCase`), but **everything crossing IPC is camelCase** so
 //! the TypeScript side stays uniformly camelCase.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Error codes. The frontend branches on the code only and must never parse the
 /// message text.
@@ -41,6 +41,24 @@ pub enum ErrCode {
     InvalidName,
     /// The file changed between reading and writing (a patch no longer applies)
     OutOfDate,
+    /// Nothing is staged, so there is nothing to commit
+    NothingToCommit,
+    /// The commit message is empty
+    EmptyMessage,
+    /// A commit hook rejected the commit (pre-commit / commit-msg / pre-push)
+    HookRejected,
+    /// git has no `user.name` / `user.email` configured
+    IdentityMissing,
+    /// The branch moved away from upstream and cannot be fast-forwarded
+    Diverged,
+    /// The remote refused the push (non-fast-forward or protected branch)
+    Rejected,
+    /// The remote rejected the credentials
+    AuthFailed,
+    /// HEAD is detached, so an operation that needs a branch cannot run
+    DetachedHead,
+    /// Another long-running task owns the repository
+    Busy,
 }
 
 /// IPC error envelope, aligned with section 7.1 of the technical design.
@@ -395,4 +413,82 @@ pub struct FileDiff {
     pub additions: u32,
     pub deletions: u32,
     pub hunks: Vec<DiffHunk>,
+}
+
+/// Result of a successful commit.
+///
+/// The shell refreshes its snapshot afterwards; these fields exist so the UI can
+/// show "committed abc1234" without a second round trip.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitResult {
+    /// Full hex oid of the new commit
+    pub oid: String,
+    /// Abbreviated oid for display
+    pub short_oid: String,
+    /// First line of the message that was just recorded
+    pub summary: String,
+    /// Branch HEAD points at; None for a detached HEAD
+    pub branch: Option<String>,
+    /// True when the previous commit was rewritten instead of a new one added
+    pub amended: bool,
+}
+
+/// Which sync operation produced a report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncKind {
+    Fetch,
+    Pull,
+    Push,
+}
+
+/// Outcome of a fetch / pull / push.
+///
+/// `lines` holds the informational lines only (progress percentages are
+/// filtered out on the backend), newest last.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncReport {
+    pub kind: SyncKind,
+    /// Remote the operation targeted
+    pub remote: String,
+    /// Branch checked out when the operation finished
+    pub branch: Option<String>,
+    /// Upstream of that branch, read back after the operation
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    pub lines: Vec<String>,
+}
+
+/// One line of streamed progress, pushed to the UI while a sync runs.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressEvent {
+    /// Matches the `taskId` the caller passed to the command
+    pub task_id: String,
+    pub line: String,
+}
+
+/// Persisted user settings.
+///
+/// Only the git executable is configurable in P0: everything else is derived from
+/// the repository itself. Unknown fields written by a newer version are ignored
+/// on read, and a missing file means "all defaults".
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    /// Absolute path of the git executable; None means "search PATH"
+    pub git_path: Option<String>,
+}
+
+/// A git executable found on this machine.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCandidate {
+    pub path: String,
+    pub version: String,
+    /// Whether the 2.30 write minimum is met
+    pub meets_minimum: bool,
 }

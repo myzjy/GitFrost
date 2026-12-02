@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import BranchDialog, {
   type BranchDialogMode,
   type BranchDialogResult,
 } from "./components/BranchDialog";
 import BranchSidebar from "./components/BranchSidebar";
 import ChangesPanel from "./components/ChangesPanel";
+import CommitBox from "./components/CommitBox";
 import CommitGraph from "./components/CommitGraph";
 import DiffPanel from "./components/DiffPanel";
 import LocaleSwitch from "./components/LocaleSwitch";
+import SettingsDialog from "./components/SettingsDialog";
+import SyncBar from "./components/SyncBar";
 import { t, useLocale, type MessageKey } from "./i18n";
 import { localizeError } from "./lib/errors";
 import { formatRelative } from "./lib/time";
@@ -19,19 +22,27 @@ import {
   branchSwitch,
   gitDetect,
   isTauri,
+  onSyncProgress,
   openRepo,
   pickRepoDir,
+  remoteFetch,
+  remotePull,
+  remotePush,
   stageHunk,
   stagePaths,
   statusRead,
+  syncCancel,
   toIpcError,
   unstageHunk,
   unstagePaths,
   type BranchList,
+  type CommitResult,
   type FileStatus,
   type GitEnv,
   type IpcError,
   type RepoInfo,
+  type SyncKind,
+  type SyncReport,
   type WorktreeStatus,
 } from "./lib/ipc";
 
@@ -101,6 +112,13 @@ function doneToast(
   }
 }
 
+/** Success message for each remote operation. */
+const SYNC_DONE: Record<SyncKind, MessageKey> = {
+  fetch: "toast.fetched",
+  pull: "toast.pulled",
+  push: "toast.pushed",
+};
+
 export default function App() {
   const [repo, setRepo] = useState<RepoInfo | null>(null);
   const [branches, setBranches] = useState<BranchList | null>(null);
@@ -119,6 +137,17 @@ export default function App() {
   } | null>(null);
   // Bumped after a write so the diff panel refetches the same selection.
   const [diffToken, setDiffToken] = useState(0);
+  // Bumped after a commit or a sync so the history graph refetches.
+  const [graphToken, setGraphToken] = useState(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // Remote sync: which operation runs, the latest streamed line, and the report
+  // of the previous run (kept until the next one starts).
+  const [runningKind, setRunningKind] = useState<SyncKind | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
+  const [syncReport, setSyncReport] = useState<SyncReport | null>(null);
+  // The task id lives in a ref: the progress listener must see the current one
+  // without resubscribing on every render.
+  const syncTaskRef = useRef<string | null>(null);
   const inTauri = isTauri();
   // Subscribing here re-renders the whole tree on a locale switch; every child
   // calls t() during render, so one subscription is enough.
@@ -139,6 +168,30 @@ export default function App() {
       });
     return () => {
       alive = false;
+    };
+  }, [inTauri]);
+
+  // Streamed sync progress. One listener for the whole app: every event carries
+  // its task id, and only the task this window started is rendered.
+  useEffect(() => {
+    if (!inTauri) return;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+
+    onSyncProgress((event) => {
+      if (event.taskId === syncTaskRef.current) setProgress(event.line);
+    })
+      .then((fn) => {
+        if (alive) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {
+        // Progress is a nicety: a missing event bridge must not break syncing.
+      });
+
+    return () => {
+      alive = false;
+      unlisten?.();
     };
   }, [inTauri]);
 
@@ -419,8 +472,123 @@ export default function App() {
     [repo, selection, applyStatus],
   );
 
+  /**
+   * Refreshes every snapshot a commit or a sync invalidates.
+   *
+   * Pulled out because both paths need exactly the same four updates, and a
+   * partial refresh is how a UI starts lying about the repository state.
+   */
+  const afterHistoryChange = useCallback(
+    async (path: string) => {
+      setRepo(await openRepo(path));
+      setBranches(await branchList(path));
+      await loadWorktree(path);
+      // The open diff describes content that just moved or disappeared.
+      setSelection(null);
+      setGraphToken((token) => token + 1);
+      setDiffToken((token) => token + 1);
+    },
+    [loadWorktree],
+  );
+
+  const handleCommitted = useCallback(
+    async (result: CommitResult) => {
+      if (!repo) return;
+      setToast({
+        kind: "ok",
+        messageKey: result.amended ? "toast.amended" : "toast.committed",
+        params: { short: result.shortOid },
+      });
+      try {
+        await afterHistoryChange(repo.path);
+      } catch {
+        // The commit is recorded; a failed refresh must not be reported as a
+        // failed commit.
+      }
+    },
+    [repo, afterHistoryChange],
+  );
+
+  /**
+   * Runs one remote operation.
+   *
+   * The task id is generated here and shared with the backend: it is both the
+   * routing key for streamed progress and the handle the cancel button uses to
+   * reach the child process.
+   */
+  const startSync = useCallback(
+    async (kind: SyncKind) => {
+      if (!repo || runningKind) return;
+
+      const remote = repo.remotes[0]?.name ?? null;
+      const branch = repo.headBranch;
+      if (kind === "push" && (!remote || !branch)) {
+        setToast({ kind: "error", messageKey: "toast.noRemote" });
+        return;
+      }
+
+      const taskId = `${kind}-${Date.now().toString(36)}`;
+      syncTaskRef.current = taskId;
+      setRunningKind(kind);
+      setProgress(null);
+      setSyncReport(null);
+
+      try {
+        let next: SyncReport;
+        if (kind === "fetch") {
+          next = await remoteFetch(repo.path, null, taskId);
+        } else if (kind === "pull") {
+          next = await remotePull(repo.path, null, null, taskId);
+        } else {
+          next = await remotePush(
+            repo.path,
+            remote as string,
+            branch as string,
+            // A branch that was never pushed needs its upstream wired first.
+            repo.upstream === null,
+            false,
+            taskId,
+          );
+        }
+
+        setSyncReport(next);
+        await afterHistoryChange(repo.path);
+        setToast({ kind: "ok", messageKey: SYNC_DONE[kind] });
+      } catch (err) {
+        const ipcError = toIpcError(err);
+        setToast({
+          kind: "error",
+          messageKey:
+            ipcError.code === "cancelled"
+              ? "toast.syncCancelled"
+              : "toast.syncFailed",
+          error: ipcError,
+        });
+      } finally {
+        syncTaskRef.current = null;
+        setRunningKind(null);
+        setProgress(null);
+      }
+    },
+    [repo, runningKind, afterHistoryChange],
+  );
+
+  const cancelSync = useCallback(async () => {
+    const taskId = syncTaskRef.current;
+    if (!taskId) return;
+    try {
+      await syncCancel(taskId);
+    } catch {
+      // The task can finish between the click and the call; nothing to report.
+    }
+  }, []);
+
   const openErrorText = openError ? localizeError(openError) : null;
   const toastErrorText = toast?.error ? localizeError(toast.error) : null;
+  // Writes need a usable git and a working tree to write to.
+  const writable = gitEnv?.meetsMinimum === true && !repo?.isBare;
+  const stagedCount =
+    worktree?.files.filter((file) => file.indexKind !== undefined).length ?? 0;
 
   return (
     <main className={`shell${repo ? " shell-repo" : ""}`}>
@@ -470,6 +638,16 @@ export default function App() {
             {inTauri ? t("app.badgeTauri") : t("app.badgeBrowser")}
           </span>
 
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setSettingsOpen(true)}
+            title={t("settings.open")}
+            aria-label={t("settings.open")}
+          >
+            ⚙
+          </button>
+
           <LocaleSwitch />
         </div>
       </header>
@@ -518,6 +696,21 @@ export default function App() {
             ×
           </button>
         </p>
+      )}
+
+      {repo && (
+        <SyncBar
+          repo={repo}
+          running={runningKind}
+          progress={progress}
+          writable={writable}
+          busy={busy}
+          lastReport={syncReport}
+          onFetch={() => void startSync("fetch")}
+          onPull={() => void startSync("pull")}
+          onPush={() => void startSync("push")}
+          onCancel={() => void cancelSync()}
+        />
       )}
 
       {!repo ? (
@@ -589,7 +782,7 @@ export default function App() {
               /* Remounting on a branch switch resets the list and the scroll
                  offset, and refreshes the ref badges (they are per-HEAD). */
               <CommitGraph
-                key={`${repo.path}:${repo.headBranch ?? repo.headShort ?? "detached"}`}
+                key={`${repo.path}:${repo.headBranch ?? repo.headShort ?? "detached"}:${graphToken}`}
                 path={repo.path}
                 headShort={repo.headShort}
               />
@@ -717,6 +910,15 @@ export default function App() {
             onStage={handleStage}
             onUnstage={handleUnstage}
             onRefresh={refreshWorktree}
+            footer={
+              <CommitBox
+                key={repo.path}
+                repoPath={repo.path}
+                stagedCount={stagedCount}
+                disabled={!writable || busy || runningKind !== null}
+                onCommitted={(result) => void handleCommitted(result)}
+              />
+            }
           />
         </div>
       )}
@@ -740,6 +942,18 @@ export default function App() {
             }
           }}
           onSubmit={submitDialog}
+        />
+      )}
+
+      {settingsOpen && (
+        <SettingsDialog
+          gitEnv={gitEnv}
+          onClose={() => setSettingsOpen(false)}
+          onSaved={(env) => {
+            setGitEnv(env);
+            setSettingsOpen(false);
+            setToast({ kind: "ok", messageKey: "toast.settingsSaved" });
+          }}
         />
       )}
     </main>

@@ -2,7 +2,7 @@
 
 跨平台 Git 桌面客户端，对标 Fork。Rust 内核 + Tauri 2 + React，目标三端（Windows / macOS / Linux）。
 
-> **当前状态：P0 开发中。** 已实现「打开仓库」「分支侧栏」「commit 图」「变更列表与 diff 暂存」，还不能替代日常命令行。功能进度见 [ChangeLog.txt](./ChangeLog.txt)。
+> **当前状态：P0 已完成（v0.2.0）。** 打开仓库 → 改动 → 暂存 → 提交 → 推送这条日常循环已经跑通，可以直接拿来管仓库。功能进度见 [ChangeLog.txt](./ChangeLog.txt)。
 
 ## 设计取向
 
@@ -61,8 +61,11 @@ GitFrost/
 | 变更列表 | 右侧三栏里的文件清单：已暂存 / 未暂存分组，状态徽标（A/M/D/R/T/U/!）、重命名原路径、单行暂存与整组暂存 |
 | diff 查看 | 统一 diff：双行号、增删背景色、hunk 头与所属函数；二进制 / 超大文件降级为提示，不渲染 |
 | 暂存 | 文件级 `git add -A` / `git restore --staged`；**hunk 级** `git apply --cached [--reverse]`，与 `git add -p` 同一机制 |
+| 提交 | `git commit -F -`（消息走 stdin）；**钩子、GPG 签名、LFS 全部按仓库配置生效**；支持 amend 并自动填入上一条信息 |
+| 远程同步 | fetch / pull / push，stderr 进度**流式**回传并可取消（真的 kill 子进程）；pull 只做快进，分叉时报错而不是偷偷造 merge |
+| 设置 | git 可执行文件可手填 / 浏览 / 从本机检测结果里挑，保存前真的跑一次 `--version` 验证 |
 | 最近打开 | 本地持久化 8 条，路径失效自动剔除 |
-| git 版本探测 | 解析 `git --version`，低于 2.30 时禁用写操作并提示升级 |
+| git 版本探测 | 解析 `git --version`，低于 2.30 时禁用写操作并提示升级；路径可在设置里固定 |
 | 多语言 | 界面文案全部走 JSON 语言包，中 / 英一键切换并记忆；错误按 `code` 本地化，git 原始报错降级为技术细节 |
 
 ## 提交图是怎么画的
@@ -83,6 +86,15 @@ GitFrost/
 4. **后端无状态。** 暂存请求只传 `(path, hunkIndex)`，后端重新读 diff 再取那一段。文件在两步之间被改过时，`git apply` 报错映射成 `outOfDate`，前端提示刷新——比信任前端上传的补丁安全。
 
 降级阀值写在 `gitfrost-diff` 里，不由 UI 决定：单文件 > 2 MB 或 > 20000 行只给统计，二进制文件不给 hunk。新增 / 删除文件只能整文件暂存（反向应用单个 hunk 会把 index 推进一个无法检出的状态）。
+
+## 提交与远程操作是怎么做的
+
+1. **提交只走 CLI，消息只走 stdin。** `git commit -F -` 把提交信息从管道喂进去：多行、中文、以 `#` 开头的行都不需要任何 quoting，`pre-commit` / `commit-msg` 钩子、`commit.gpgsign`、`core.hooksPath`、LFS 全部按仓库自己的配置跑。用 libgit2 提交就得上这些钩子，那是 Fork 级客户端最容易做到「看着能用、实际绕过团队流程」的地方。
+2. **进度是真的流出来的。** fetch / push 的进度打在 stderr 上，而且用 `\r` 刷新同一行；读取时按字节同时切 `\n` 与 `\r`，逐行回传，前端按 120ms 节流渲染。取消不是「忽略结果」，而是设置令牌后 **kill 子进程** —— 一个停不下来的传输和崩溃没有区别。
+3. **pull 只做 `--ff-only`。** P0 没有合并 / 变基界面，分叉时宁可返回 `diverged` 让用户去处理，也不在背后替他造一个 merge commit。
+4. **推送先接上游。** 分支没有 upstream 时自动 `--set-upstream`；被远端拒绝映射成 `rejected`，凭据问题映射成 `authFailed`（GitFrost 不弹密码框，交给 git 的凭据助手 / SSH）。
+5. **失败原因可能打在 stdout 上。** `git commit` 的 `nothing to commit` 走 stdout，stderr 只剩 warning —— 错误映射先认 stderr，认不出再认 stdout，否则「没东西可提交」会被报成内部错误。
+6. **状态回读走 libgit2。** 提交后的 oid、分支，同步后的 upstream / ahead / behind 都重新读，不解析 git 的人类可读输出。
 
 ## 环境要求
 
@@ -133,7 +145,7 @@ npm run tauri build    # 产出可安装的桌面程序
 
 | 阶段 | 内容 |
 |---|---|
-| **P0 可用** | 仓库打开 ✅ · 分支侧栏 ✅ · commit 图 ✅ · diff 查看 ✅ · 暂存 ✅ · 提交 · fetch/pull/push · 设置页 |
+| **P0 可用** | 仓库打开 ✅ · 分支侧栏 ✅ · commit 图 ✅ · diff 查看 ✅ · 暂存 ✅ · 提交 ✅ · fetch/pull/push ✅ · 设置页 ✅ |
 | **P1 对标 Fork** | merge / rebase / cherry-pick · 三方冲突解决器 · stash / tag · blame · 交互式 rebase · 多仓库 tab · GitHub / GitLab 集成 · commit-graph 加速 |
 | **P2 打磨** | gix 只读后端 · 图片 diff · 主题与键位 · 自动更新 · 三端安装包 |
 
@@ -143,8 +155,8 @@ npm run tauri build    # 产出可安装的桌面程序
 
 | 版本 | 含义 |
 |---|---|
-| 0.1.x | **P0 阶段**（当前，v0.1.4 = 变更列表与 diff 暂存） |
-| 0.2.0 | P0 完成，可替代日常提交循环 |
+| 0.1.x | **P0 阶段内递增**（v0.1.4 = 变更列表与 diff 暂存） |
+| 0.2.0 | **P0 完成，可替代日常提交循环**（当前） |
 | 0.3.0 | P1 完成，功能面对标 Fork 主体 |
 | 1.0.0 | P2 完成，三端安装包齐备、可对外分发 |
 

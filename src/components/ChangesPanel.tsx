@@ -12,6 +12,8 @@ interface Props {
   onStage: (paths: string[]) => void;
   onUnstage: (paths: string[]) => void;
   onRefresh: () => void;
+  /** Pinned below the lists: the commit composer */
+  footer?: ReactNode;
 }
 
 /** Single-letter badge, the same shorthand `git status` uses. */
@@ -150,6 +152,7 @@ export default function ChangesPanel({
   onStage,
   onUnstage,
   onRefresh,
+  footer,
 }: Props) {
   const stagedFiles = useMemo(
     () => (status?.files ?? []).filter((file) => file.indexKind !== undefined),
@@ -247,6 +250,8 @@ export default function ChangesPanel({
           )}
         </div>
       )}
+
+      {footer}
     </aside>
   );
 }
