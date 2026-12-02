@@ -1063,3 +1063,176 @@ code {
     transform: none;
   }
 }
+
+/* ---------- Commit graph ---------- */
+
+/* Fixed height so the history scrolls inside its own panel instead of pushing
+   the repository panels off screen */
+.graph-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  height: min(58vh, 620px);
+  min-height: 320px;
+  padding: 16px 12px 10px 18px;
+}
+
+.graph-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 6px 10px 4px;
+}
+
+.graph-head h2 {
+  margin: 0;
+}
+
+.graph-status {
+  font-size: 11.5px;
+  letter-spacing: 0.2px;
+  color: var(--text-faint);
+}
+
+.graph-empty {
+  margin: 6px 4px;
+  padding: 26px 0;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.graph-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.graph-track {
+  position: relative;
+  width: 100%;
+}
+
+/* The canvas is viewport sized and translated with the scroll offset, so a huge
+   history never allocates a huge bitmap */
+.graph-lanes {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.graph-rows {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  padding-left: var(--gutter, 60px);
+}
+
+.graph-row {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) 116px 84px;
+  align-items: center;
+  gap: 10px;
+  padding-right: 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: default;
+  outline: none;
+}
+
+.graph-row:hover {
+  background: rgba(125, 211, 252, 0.06);
+}
+
+.graph-row.is-selected {
+  background: rgba(56, 189, 248, 0.12);
+  box-shadow: inset 2px 0 0 var(--frost-deep);
+}
+
+.graph-row:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: -1px;
+}
+
+.graph-sha {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+
+.graph-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.graph-subject {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-refs {
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+  max-width: 46%;
+  overflow: hidden;
+}
+
+.ref-chip {
+  max-width: 130px;
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ref-branch {
+  color: var(--frost);
+  background: rgba(125, 211, 252, 0.12);
+  border-color: rgba(125, 211, 252, 0.32);
+}
+
+.ref-tag {
+  color: var(--warn);
+  background: rgba(251, 191, 36, 0.12);
+  border-color: rgba(251, 191, 36, 0.3);
+}
+
+.ref-remote {
+  color: var(--text-dim);
+  background: rgba(143, 163, 184, 0.1);
+  border-color: rgba(143, 163, 184, 0.24);
+}
+
+.graph-author {
+  font-size: 12.5px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-time {
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+}

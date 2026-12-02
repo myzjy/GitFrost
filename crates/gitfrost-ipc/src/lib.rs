@@ -196,3 +196,91 @@ pub struct GitEnv {
     /// Whether the 2.30 minimum is met
     pub meets_minimum: bool,
 }
+
+/// Kind of reference decorating a commit row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CommitRefKind {
+    /// Local branch (`refs/heads/`)
+    Branch,
+    /// Remote-tracking branch (`refs/remotes/`)
+    Remote,
+    /// Tag (`refs/tags/`), peeled to the commit it points at
+    Tag,
+}
+
+/// One reference badge shown next to a commit subject.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitRef {
+    /// Short name without the `refs/...` prefix
+    pub name: String,
+    pub kind: CommitRefKind,
+}
+
+/// One graph edge from a row down to the next row.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitGraphEdge {
+    /// Lane the edge leaves from
+    pub from_lane: u16,
+    /// Lane the edge arrives at
+    pub to_lane: u16,
+    /// Second or later parent of a merge
+    pub is_merge: bool,
+    /// Colour index of the target lane
+    pub color_index: u32,
+}
+
+/// A lane that is still active below a row.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitLaneSlot {
+    pub lane: u16,
+    pub color_index: u32,
+}
+
+/// One history row: commit metadata plus its pre-computed graph geometry.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitNode {
+    /// Full hex oid
+    pub oid: String,
+    /// Abbreviated oid for display
+    pub short_oid: String,
+    /// First line of the commit message
+    pub summary: String,
+    pub author_name: String,
+    pub author_email: String,
+    /// Author time, Unix seconds
+    pub author_time: i64,
+    /// Parent oids, first parent first
+    pub parents: Vec<String>,
+    /// Lane occupied by this row
+    pub lane: u16,
+    /// Colour index of the branch in this lane
+    pub color_index: u32,
+    /// Lanes still active below this row
+    pub below: Vec<CommitLaneSlot>,
+    /// Edges running downwards from this row
+    pub edges: Vec<CommitGraphEdge>,
+    /// Branch / remote / tag badges, already capped by the backend
+    pub refs: Vec<CommitRef>,
+    /// Whether this commit is the current HEAD
+    pub is_head: bool,
+}
+
+/// One page of history.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitPage {
+    pub commits: Vec<CommitNode>,
+    /// Whether older commits exist beyond this page
+    pub has_more: bool,
+    /// Offset to request for the next page
+    pub next_offset: usize,
+    /// Widest lane count seen while laying out this page (drives the gutter width)
+    pub max_lanes: u16,
+    /// Resolved HEAD oid; None for an empty repository or an unborn branch
+    pub head: Option<String>,
+}

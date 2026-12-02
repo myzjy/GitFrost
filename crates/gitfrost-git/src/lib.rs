@@ -13,7 +13,8 @@
 //! has to be in place from the very first line of parsing code.
 //!
 //! Current state: git version probing, repository open (read-only snapshot),
-//! branch listing and branch operations.
+//! branch listing and branch operations, paged commit history with graph
+//! geometry.
 
 use std::fmt;
 use std::path::Path;
@@ -23,9 +24,11 @@ use gitfrost_ipc::{ErrCode, IpcError, IpcResult, RemoteInfo, RepoInfo, RepoStatu
 
 mod branch;
 mod cli;
+mod history;
 
 pub use branch::{create_branch, delete_branch, list_branches, rename_branch, switch_branch};
 pub use cli::detect_git;
+pub use history::history_page;
 
 /// Minimum usable git version: below this, write operations are disabled while
 /// read-only features keep working (see risk R9).

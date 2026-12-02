@@ -2,7 +2,7 @@
 
 跨平台 Git 桌面客户端，对标 Fork。Rust 内核 + Tauri 2 + React，目标三端（Windows / macOS / Linux）。
 
-> **当前状态：P0 开发中。** 只实现了「打开仓库」，还不能替代日常命令行。功能进度见 [ChangeLog.txt](./ChangeLog.txt)。
+> **当前状态：P0 开发中。** 已实现「打开仓库」「分支侧栏」「commit 图」，还不能替代日常命令行。功能进度见 [ChangeLog.txt](./ChangeLog.txt)。
 
 ## 设计取向
 
@@ -31,15 +31,16 @@ GitFrost/
 ├─ package.json               # 前端脚本与依赖
 ├─ src/                       # React UI
 │  ├─ App.tsx                 # 仓库打开页（当前唯一视图）
-│  ├─ components/             # 分支侧栏、分支弹窗、语言切换
+│  ├─ components/             # 提交图、分支侧栏、分支弹窗、语言切换
 │  ├─ i18n/                   # 语言包（zh-CN / en-US）+ t() / useLocale()
 │  ├─ lib/ipc.ts              # invoke 封装、DTO 类型、错误归一
 │  ├─ lib/errors.ts           # 错误码 → 本地化文案
+│  ├─ lib/time.ts             # 相对 / 绝对时间格式化（Intl）
 │  └─ styles.css
 ├─ crates/
 │  ├─ gitfrost-core/          # 领域层：错误模型（不依赖 Tauri）
-│  ├─ gitfrost-git/           # 引擎适配：git 版本探测、仓库读取
-│  ├─ gitfrost-graph/         # 提交图：lane 分配数据结构
+│  ├─ gitfrost-git/           # 引擎适配：仓库读取、分支、分页历史
+│  ├─ gitfrost-graph/         # 提交图 lane 分配算法（纯逻辑，可单测）
 │  ├─ gitfrost-diff/          # diff DTO 与降级阈值
 │  └─ gitfrost-ipc/           # 跨语言契约（camelCase）
 └─ src-tauri/                 # 窗口、命令装配、图标、capability
@@ -56,9 +57,20 @@ GitFrost/
 | 工作区计数 | staged / unstaged / untracked / conflicted 四类统计（暂不给文件明细） |
 | 远端与分支 | 远端 URL 列表、本地分支数、标签数 |
 | 分支侧栏 | 本地分支列表（上游 / ahead-behind / tip 提交），点击切换；新建 / 重命名 / 删除走 git CLI |
+| 提交图 | 分页历史（默认 200 条/页）+ lane 分配 + Canvas 绘制，分叉与合并、分支 / tag / 远端徽标、滚到底自动翻页 |
 | 最近打开 | 本地持久化 8 条，路径失效自动剔除 |
 | git 版本探测 | 解析 `git --version`，低于 2.30 时禁用写操作并提示升级 |
 | 多语言 | 界面文案全部走 JSON 语言包，中 / 英一键切换并记忆；错误按 `code` 本地化，git 原始报错降级为技术细节 |
+
+## 提交图是怎么画的
+
+三条决定成败的细节，写在代码里也写在这里：
+
+1. **lane 状态机在 Rust 侧。** `GraphLayout` 按拓扑序遍历，`lanes[i]` 记「这条 lane 正在等哪个 oid」：首父继承当前 lane，次父开新 lane，父提交若已有 lane 在等它就画汇聚边并释放本 lane。每行输出 `lane` / `colorIndex` / `below` / `edges`，前端不推算任何几何。
+2. **颜色跟着分支走，不跟着列号走。** 颜色取 lane 首次分配时的序号，lane 回收后重新取色。按列号上色是滚动时整张图变色的经典翻车点。
+3. **只画视口。** Canvas 位图高度等于视口高度并随滚动平移，行只渲染视口 ±8 行；翻页按 offset 追加，`below` 里的 lane 保证贯穿线在分页边界也连续。
+
+已知代价：每次分页都从 HEAD 重放 lane 状态，深跳是 O(offset)；等 P1 的 commit-graph 任务再换增量索引。
 
 ## 环境要求
 
@@ -102,14 +114,14 @@ npm run tauri build    # 产出可安装的桌面程序
 
 ## 版本约束备忘
 
-- **git2 0.21 是破坏性升级**（相对 0.20）：`Reference::shorthand()`、`Remote::url()`、`Commit::summary()`、`StatusEntry::path()`、`Tag::name()` / `message()` 全部改成返回 `Result`；`StringArray::iter()` 的 Item 是 `Result<Option<&str>>`（`flatten()` 只剥一层）。网上多数示例还停在 0.20 写法，照抄编译不过。
+- **git2 0.21 是破坏性升级**（相对 0.20）：`Reference::name()` / `Reference::shorthand()`、`Remote::url()`、`Commit::summary()`、`StatusEntry::path()`、`Tag::name()` / `message()` 全部改成返回 `Result`；`StringArray::iter()` 的 Item 是 `Result<Option<&str>>`（`flatten()` 只剥一层）。网上多数示例还停在 0.20 写法，照抄编译不过。
 - **gix（gitoxide）不作为主引擎**：`push`、commit 级 `merge`、`rebase`、`reset` 均未实现，仅保留引擎 trait 以便后续把 `revwalk` / `blame` / `status` 切过去。
 
 ## 路线图
 
 | 阶段 | 内容 |
 |---|---|
-| **P0 可用** | 仓库打开 · 分支侧栏 · commit 图 · diff 查看 · 暂存提交 · fetch/pull/push · 设置页 |
+| **P0 可用** | 仓库打开 ✅ · 分支侧栏 ✅ · commit 图 ✅ · diff 查看 · 暂存提交 · fetch/pull/push · 设置页 |
 | **P1 对标 Fork** | merge / rebase / cherry-pick · 三方冲突解决器 · stash / tag · blame · 交互式 rebase · 多仓库 tab · GitHub / GitLab 集成 · commit-graph 加速 |
 | **P2 打磨** | gix 只读后端 · 图片 diff · 主题与键位 · 自动更新 · 三端安装包 |
 
@@ -119,7 +131,7 @@ npm run tauri build    # 产出可安装的桌面程序
 
 | 版本 | 含义 |
 |---|---|
-| 0.1.x | **P0 阶段**（当前，v0.1.2 = 多语言与全英文注释） |
+| 0.1.x | **P0 阶段**（当前，v0.1.3 = 提交图） |
 | 0.2.0 | P0 完成，可替代日常提交循环 |
 | 0.3.0 | P1 完成，功能面对标 Fork 主体 |
 | 1.0.0 | P2 完成，三端安装包齐备、可对外分发 |

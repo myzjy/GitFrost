@@ -5,8 +5,8 @@
   "app.badgeBrowser": "浏览器模式",
   "app.browserNotePrefix": "当前是纯浏览器预览，文件选择器与 Rust 命令不可用。请用",
   "app.browserNoteSuffix": "启动桌面程序。",
-  "app.footerStage": "P0 · 已实现：仓库打开 · 分支侧栏（切换 / 新建 / 重命名 / 删除）",
-  "app.footerNext": "下一步：commit 图",
+  "app.footerStage": "P0 · 已实现：仓库打开 · 分支侧栏 · commit 图",
+  "app.footerNext": "下一步：diff 与暂存提交",
 
   "locale.switch": "切换语言",
   "locale.zhCN": "中",
@@ -114,5 +114,11 @@
   "errors.currentBranch.message": "该分支正被当前工作区使用",
   "errors.currentBranch.hint": "先切换到其它分支再操作",
   "errors.invalidName.message": "名称不合法",
-  "errors.invalidName.hint": "不能含空格、.. ~ ^ : ? * [ \\ 等字符，也不能以 / 或 . 结尾"
+  "errors.invalidName.hint": "不能含空格、.. ~ ^ : ? * [ \\ 等字符，也不能以 / 或 . 结尾",
+  "graph.title": "提交历史",
+  "graph.loading": "加载中…",
+  "graph.olderHint": "滚到底部继续加载",
+  "graph.end": "已到最早的提交",
+  "graph.empty": "还没有任何提交",
+  "graph.noSubject": "（无提交信息）"
 }

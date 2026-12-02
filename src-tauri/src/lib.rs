@@ -8,7 +8,7 @@ use gitfrost_git::{
     create_branch, delete_branch, detect_git, list_branches, open_repo, rename_branch,
     switch_branch,
 };
-use gitfrost_ipc::{AppInfo, BranchList, GitEnv, IpcResult, RepoInfo};
+use gitfrost_ipc::{AppInfo, BranchList, CommitPage, GitEnv, IpcResult, RepoInfo};
 
 /// Self-check command: confirms the frontend/backend link and runtime info.
 ///
@@ -88,6 +88,16 @@ fn branch_rename(path: String, old_name: String, new_name: String) -> IpcResult<
     rename_branch(&PathBuf::from(path), &old_name, &new_name)
 }
 
+/// One page of commit history, newest first (P0 item three: commit graph).
+///
+/// Every row arrives with its lane, colour and edges already computed by the
+/// backend, so the frontend only draws. Paging is offset based: the caller
+/// appends `commits` and asks again with `nextOffset` while `hasMore` is true.
+#[tauri::command]
+fn history_page(path: String, offset: usize, limit: usize) -> IpcResult<CommitPage> {
+    gitfrost_git::history_page(&PathBuf::from(path), offset, limit)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -100,7 +110,8 @@ pub fn run() {
             branch_create,
             branch_switch,
             branch_delete,
-            branch_rename
+            branch_rename,
+            history_page
         ])
         .run(tauri::generate_context!())
         .expect("GitFrost failed to start");

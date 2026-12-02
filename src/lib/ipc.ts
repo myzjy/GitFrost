@@ -166,6 +166,71 @@ export function branchRename(
   return invoke<BranchList>("branch_rename", { path, oldName, newName });
 }
 
+/** Kind of reference badge attached to a commit row. */
+export type CommitRefKind = "branch" | "remote" | "tag";
+
+/** One reference badge (branch / remote-tracking branch / tag). */
+export interface CommitRef {
+  name: string;
+  kind: CommitRefKind;
+}
+
+/** One graph edge from a row down to the next row. */
+export interface CommitGraphEdge {
+  fromLane: number;
+  toLane: number;
+  /** Second or later parent of a merge */
+  isMerge: boolean;
+  /** Colour index of the target lane */
+  colorIndex: number;
+}
+
+/** A lane that is still active below a row. */
+export interface CommitLaneSlot {
+  lane: number;
+  colorIndex: number;
+}
+
+/**
+ * One history row.
+ * Graph geometry (lane / colour / edges) is computed by the backend: the UI must
+ * not derive it, otherwise the layout would drift between backend and frontend.
+ */
+export interface CommitNode {
+  oid: string;
+  shortOid: string;
+  summary: string;
+  authorName: string;
+  authorEmail: string;
+  /** Author time, Unix seconds */
+  authorTime: number;
+  parents: string[];
+  lane: number;
+  colorIndex: number;
+  below: CommitLaneSlot[];
+  edges: CommitGraphEdge[];
+  refs: CommitRef[];
+  isHead: boolean;
+}
+
+/** One page of history, newest first. */
+export interface CommitPage {
+  commits: CommitNode[];
+  hasMore: boolean;
+  nextOffset: number;
+  maxLanes: number;
+  head: string | null;
+}
+
+/** One page of commit history; `offset` is a row index, not a commit count. */
+export function historyPage(
+  path: string,
+  offset: number,
+  limit: number,
+): Promise<CommitPage> {
+  return invoke<CommitPage>("history_page", { path, offset, limit });
+}
+
 /**
  * Opens the system folder picker.
  * A user cancel resolves to null (not an error), so callers must distinguish

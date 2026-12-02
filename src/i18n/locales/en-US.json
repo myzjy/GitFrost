@@ -5,8 +5,8 @@
   "app.badgeBrowser": "Browser mode",
   "app.browserNotePrefix": "This is a plain browser preview: the file picker and Rust commands are unavailable. Start the desktop app with",
   "app.browserNoteSuffix": ".",
-  "app.footerStage": "P0 · Done: repository open · branch sidebar (switch / create / rename / delete)",
-  "app.footerNext": "Next: commit graph",
+  "app.footerStage": "P0 · Done: repository open · branch sidebar · commit graph",
+  "app.footerNext": "Next: diff and staging",
 
   "locale.switch": "Switch language",
   "locale.zhCN": "中",
@@ -114,5 +114,11 @@
   "errors.currentBranch.message": "The branch is in use by the current working tree",
   "errors.currentBranch.hint": "Switch to another branch first",
   "errors.invalidName.message": "Invalid name",
-  "errors.invalidName.hint": "Names cannot contain spaces, .. ~ ^ : ? * [ \\ or end with / or ."
+  "errors.invalidName.hint": "Names cannot contain spaces, .. ~ ^ : ? * [ \\ or end with / or .",
+  "graph.title": "Commit history",
+  "graph.loading": "Loading…",
+  "graph.olderHint": "Scroll for older commits",
+  "graph.end": "Reached the first commit",
+  "graph.empty": "No commits yet",
+  "graph.noSubject": "(no subject)"
 }

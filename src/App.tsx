@@ -4,9 +4,11 @@ import BranchDialog, {
   type BranchDialogResult,
 } from "./components/BranchDialog";
 import BranchSidebar from "./components/BranchSidebar";
+import CommitGraph from "./components/CommitGraph";
 import LocaleSwitch from "./components/LocaleSwitch";
 import { t, useLocale, type MessageKey } from "./i18n";
 import { localizeError } from "./lib/errors";
+import { formatRelative } from "./lib/time";
 import {
   branchCreate,
   branchDelete,
@@ -68,23 +70,6 @@ function saveRecent(list: RecentEntry[]): RecentEntry[] {
     /* storage unavailable: never block the main flow for it */
   }
   return list;
-}
-
-/**
- * Relative timestamp for the latest commit.
- * Delegates to Intl.RelativeTimeFormat so plural rules and word order stay
- * correct in every locale instead of hand-built "N minutes ago" strings.
- */
-function formatRelative(seconds: number, locale: string): string {
-  const diff = Math.round(Date.now() / 1000 - seconds);
-  const abs = Math.abs(diff);
-  if (abs < 60) return t("time.justNow");
-
-  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
-  if (abs < 3600) return formatter.format(-Math.floor(abs / 60), "minute");
-  if (abs < 86400) return formatter.format(-Math.floor(abs / 3600), "hour");
-  if (abs < 86400 * 30) return formatter.format(-Math.floor(abs / 86400), "day");
-  return new Date(seconds * 1000).toLocaleDateString(locale);
 }
 
 function doneToast(
@@ -404,6 +389,14 @@ export default function App() {
           />
 
           <div className="content">
+            {/* Remounting on a branch switch resets the list and the scroll
+                offset, and refreshes the ref badges (they are per-HEAD). */}
+            <CommitGraph
+              key={`${repo.path}:${repo.headBranch ?? repo.headShort ?? "detached"}`}
+              path={repo.path}
+              headShort={repo.headShort}
+            />
+
             <section className="panel">
               <div className="repo-head">
                 <div>
