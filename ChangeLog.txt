@@ -1,0 +1,88 @@
+GitFrost ChangeLog
+================================================================================
+
+记录每次提交做了什么、改了什么。最新一条在最上面。
+
+书写约定
+  - 每条标题：日期 · 版本/阶段 · 一句话主题
+  - 变更点按类型分组：[新增] [变更] [修复] [移除] [构建] [文档]
+  - 只写"对人有用"的信息：做了什么、为什么这么做、踩了什么坑
+  - 提交的短 sha 由 git log 查，此处不重复记录
+
+
+================================================================================
+2026-12-02 · v0.1.0 · 项目骨架 + P0-1 仓库打开
+================================================================================
+关联需求：TAPD 1156916001001000293（GitFrost 项目立项）
+
+[构建] Cargo workspace 落地，成员 crates/* 与 src-tauri，edition 2024 / MSRV 1.90
+[构建] dev profile 把依赖编译到 opt-level 2：libgit2 在 Debug 下慢到不可用，
+       这是 Git 客户端的通例；release 开 thin LTO + strip
+[构建] 固定工具链 stable + rustfmt + clippy；.gitattributes 统一源码 LF
+
+[新增] crates/gitfrost-core    领域层错误模型（thiserror），不依赖 Tauri
+[新增] crates/gitfrost-ipc     跨语言契约：ErrCode / IpcError / AppInfo /
+                               RepoInfo / RepoStatusStat / RemoteInfo，字段全 camelCase
+[新增] crates/gitfrost-git     引擎适配层
+                               · GitVersion::parse + MINIMUM_GIT = 2.30 版本探测
+                               · open_repo() 走 Repository::discover，
+                                 仓库内任意子目录都能向上找到 .git
+                               · 返回分支、HEAD 短 sha / 标题 / 时间、上游、
+                                 ahead / behind、工作区四类计数、远端、分支与标签数
+                               · 裸仓库与空仓库分别识别，空仓库不报错而是标记 is_empty
+[新增] crates/gitfrost-graph   GraphRow / GraphEdge 数据结构 + lane 取色函数
+                               （取色按 lane 首次出现序号，不按当前列号，
+                                 否则滚动时整图变色）
+[新增] crates/gitfrost-diff    DiffStatus / Hunk DTO + 硬编码降级阈值
+                               （20000 行 / 2MB / 500 文件）
+
+[新增] src-tauri 桌面外壳：窗口、dialog 插件、app_info 与 repo_open 两个命令、
+       capability 声明，业务逻辑一律下沉到 crates
+[新增] 应用图标（脚本自绘：512px 主图 + ico + 多尺寸 png），避免 tauri build 因缺图标失败
+[新增] React 19 前端：仓库打开页 —— 信息卡、工作区四状态计数、远端列表、
+       最近打开（localStorage 上限 8 条，路径失效自动剔除）
+[新增] src/lib/ipc.ts：invoke 封装、DTO 类型镜像、错误归一（按 code 分支，不解析文案）
+[新增] 12 个单测：git 版本解析 5 个（Windows / Apple 后缀、缺 patch 段、过旧版本、乱码），
+       仓库读取 7 个（在真实临时仓库上跑，不是 mock）
+
+[修复] 适配 git2 0.21 的破坏性 API：Reference::shorthand()、Remote::url()、
+       Commit::summary() 全部变成 Result；StringArray::iter() 的 Item 是
+       Result<Option<&str>>，flatten() 只剥一层
+[修复] Remote::url() 的返回值借用 Remote，闭包里必须先转 String，否则 E0515
+[修复] discover 返回的路径是正斜杠，与 Windows 反斜杠混在一起会显示成
+       C:/xxx\yyy；统一在一处规范化
+
+[变更] tauri.conf.json 的 beforeDevCommand / beforeBuildCommand 改为直接调用
+       node node_modules/vite/bin/vite.js，不经过 npm —— npm run 要加载 npm 主模块，
+       npm 一旦损坏整条 dev 链路都起不来，直调入口可以把这层依赖摘掉
+[变更] 前端补装 esbuild：Vite 8 把它声明为可选 peerDependency，运行时却真的 import 它
+
+已知未完成（P0 剩余）
+  - 分支侧栏与分支操作（创建 / 切换 / 删除 / 重命名）
+  - commit 图（分叉与合并）
+  - diff 查看（行级高亮）
+  - 暂存 / 取消暂存（文件级 + hunk 级）
+  - 提交（走 CLI，让 hooks 生效）
+  - fetch / pull / push（进度与取消）
+  - 设置页
+
+环境备注
+  - 本机 Rust 装在 E:\Rust（RUSTUP_HOME / CARGO_HOME 已持久化到用户变量），
+    cargo 走 rsproxy 镜像
+  - 首次编译中断后会留下孤立 cl.exe 占住构建锁，表现为编译无进展且 CPU 为 0；
+    需结束 cl/cargo/rustc 并删掉 target/debug/build/libgit2-sys* 再重试
+
+
+================================================================================
+2026-12-02 · v0.0.1 · 仓库初始化
+================================================================================
+关联需求：TAPD 1156916001001000293（GitFrost 项目立项）
+
+[构建] 建立独立 git 仓库，默认分支 main，与上级 P4 工作区隔离
+[构建] .gitignore：Rust（target/）+ Tauri（src-tauri/target、gen/schemas）+
+       Node（node_modules、dist、.vite）+ 编辑器与系统垃圾文件
+[构建] .gitattributes：
+       · * text=auto eol=lf，源码不受各人 core.autocrlf 影响
+       · *.bat / *.cmd / *.ps1 保留 CRLF
+       · png / ico / icns / woff2 / dmg / exe 标记为 binary
+       · Cargo.lock 等锁文件标记 linguist-generated，不参与语言占比统计

@@ -1,0 +1,10 @@
+[package]
+name = "gitfrost-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "GitFrost 核心领域层：仓库会话、任务调度、错误模型（不依赖 Tauri）"
+
+[dependencies]
+thiserror = { workspace = true }

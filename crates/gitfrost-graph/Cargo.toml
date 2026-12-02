@@ -1,0 +1,10 @@
+[package]
+name = "gitfrost-graph"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "GitFrost 提交图：lane 分配与分页 revwalk"
+
+[dependencies]
+# lane 分配算法实现时按需接入 git2 / gitfrost-core

@@ -1,0 +1,10 @@
+[package]
+name = "gitfrost-ipc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "GitFrost IPC 契约层：DTO 与错误信封（字段一律 camelCase）"
+
+[dependencies]
+serde = { workspace = true }

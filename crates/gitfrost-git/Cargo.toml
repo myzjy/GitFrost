@@ -1,0 +1,12 @@
+[package]
+name = "gitfrost-git"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "GitFrost Git 引擎适配层：读走 git2，写走 git CLI"
+
+[dependencies]
+gitfrost-ipc = { path = "../gitfrost-ipc" }
+# 读路径（status / refs / HEAD / remotes）走 libgit2；写路径后续接 git CLI
+git2 = "0.21"

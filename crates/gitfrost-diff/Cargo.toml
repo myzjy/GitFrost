@@ -1,0 +1,10 @@
+[package]
+name = "gitfrost-diff"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "GitFrost diff 计算：结构化 hunk 与降级策略"
+
+[dependencies]
+# hunk 计算接入 similar 时再加依赖

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "GitFrost 主窗口默认权限集（core + 文件夹选择器）",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:default"]
+}

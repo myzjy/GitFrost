@@ -1,0 +1,118 @@
+# GitFrost
+
+跨平台 Git 桌面客户端，对标 Fork。Rust 内核 + Tauri 2 + React，目标三端（Windows / macOS / Linux）。
+
+> **当前状态：P0 开发中。** 只实现了「打开仓库」，还不能替代日常命令行。功能进度见 [ChangeLog.txt](./ChangeLog.txt)。
+
+## 设计取向
+
+三条结构性红线，写在代码里也写在这里：
+
+1. **UI 不持有 Git 真相。** 仓库状态只存在于 Rust 侧，前端拿到的是只读快照，不自己推算「提交后分支应该在哪」。
+2. **读走 git2，写走 git CLI。** libgit2 不执行 Git hooks（这是上游设计取向，不是配置问题），而 hooks 静默失效在团队仓库里是数据事故级问题。高频读操作走 libgit2 才能保住性能。
+3. **长任务全部异步 + 可取消。** clone / fetch / push / rebase 一律任务句柄 + 进度事件，不阻塞 IPC。
+
+## 技术栈
+
+| 层 | 选型 | 版本 |
+|---|---|---|
+| 桌面外壳 | Tauri | 2.13 |
+| 前端 | React · TypeScript · Vite | 19 · 7.0 · 8.4 |
+| Git 读引擎 | git2（libgit2 1.9.x 绑定） | 0.21 |
+| Git 写通道 | 用户自带的 `git` 可执行文件 | ≥ 2.30 |
+| 工具链 | Rust stable（edition 2024） | ≥ 1.90 |
+
+## 目录结构
+
+```
+GitFrost/
+├─ Cargo.toml                 # workspace：crates/* + src-tauri
+├─ rust-toolchain.toml        # stable + rustfmt / clippy
+├─ package.json               # 前端脚本与依赖
+├─ src/                       # React UI
+│  ├─ App.tsx                 # 仓库打开页（当前唯一视图）
+│  ├─ lib/ipc.ts              # invoke 封装、DTO 类型、错误归一
+│  └─ styles.css
+├─ crates/
+│  ├─ gitfrost-core/          # 领域层：错误模型（不依赖 Tauri）
+│  ├─ gitfrost-git/           # 引擎适配：git 版本探测、仓库读取
+│  ├─ gitfrost-graph/         # 提交图：lane 分配数据结构
+│  ├─ gitfrost-diff/          # diff DTO 与降级阈值
+│  └─ gitfrost-ipc/           # 跨语言契约（camelCase）
+└─ src-tauri/                 # 窗口、命令装配、图标、capability
+```
+
+`crates/` 刻意不依赖 Tauri，将来可以直接复用它做一个 `gitfrost-cli`，单测也不必拉起 WebView。
+
+## 已实现
+
+| 能力 | 说明 |
+|---|---|
+| 打开仓库 | 选中目录后 `Repository::discover`，**仓库内任意子目录都能向上找到 `.git`** |
+| 仓库概览 | 分支、HEAD 短 sha / 标题 / 时间、上游、ahead / behind、裸仓库与空仓库识别 |
+| 工作区计数 | staged / unstaged / untracked / conflicted 四类统计（暂不给文件明细） |
+| 远端与分支 | 远端 URL 列表、本地分支数、标签数 |
+| 最近打开 | 本地持久化 8 条，路径失效自动剔除 |
+| git 版本探测 | 解析 `git --version`，低于 2.30 判为不满足 |
+
+## 环境要求
+
+| 依赖 | 要求 | 备注 |
+|---|---|---|
+| Rust | ≥ 1.90 | edition 2024；需 MSVC 工具链（Windows） |
+| Node.js | ^20.19 或 ≥ 22.12 | Vite 8 的下限 |
+| git | ≥ 2.30 | 写操作依赖它，不捆绑二进制 |
+| WebView2 | 任一版本 | Windows 10/11 一般已预装 |
+
+## 快速开始
+
+```bash
+npm install
+npm run tauri dev      # 开发模式，带热重载
+npm run tauri build    # 产出可安装的桌面程序
+```
+
+首次 `tauri dev` 要编译整个 Rust 依赖树（含 libgit2 的 C 源码），Windows 上通常需要几分钟到十几分钟，之后是增量编译。
+
+只调 UI 时可以 `npm run dev`，浏览器打开 `http://localhost:1420` —— 页面能渲染，但 IPC 命令会提示非 Tauri 环境。
+
+## 常见问题
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `'tauri' 不是内部或外部命令` | `node_modules` 没装完 | 重新 `npm install`，确认 `node_modules/.bin/tauri.cmd` 存在 |
+| `Class extends value undefined` | npm 自带依赖树损坏（`minipass-flush` 继承了 7.x 的 `minipass`） | 用管理员权限重装 Node，或改用另一份健康的 npm 执行 `install` |
+| 端口 1420 被占用 | 上次 dev 进程残留 | 关掉旧进程，或改 `vite.config.ts` 的端口 |
+| 编译长时间卡在 libgit2 且 CPU 占用为 0 | 上次中断编译留下孤立的 `cl.exe`，占住构建锁 | 结束 `cl` / `cargo` / `rustc`，删掉 `target/debug/build/libgit2-sys*` 后重试 |
+| 打包报缺 `esbuild` | Vite 8 把它声明为可选 peer，运行时却真的会 import | 保持 `esbuild` 在 devDependencies 里，别删 |
+
+## 代码规范
+
+- **命名分界**：Rust 内部符号走官方风格（`snake_case` / `CamelCase`），**跨 IPC 一律 camelCase**（`#[serde(rename_all = "camelCase")]`），前端 TS 全驼峰。规范落在跨语言契约上，不跟编译器较劲。
+- **错误信封**：所有命令返回 `IpcResult<T>`，失败带 `code` / `message` / `hint`。前端只按 `code` 分支，**禁止解析 message 文案**。
+- **CLI 解析**：一律 `git -c core.quotepath=false <sub> --porcelain -z`，用 NUL 分隔规避中文 / 空格 / emoji 路径的转义问题。
+- **路径**：Rust 内部全程 `PathBuf` / `OsStr` 透传，不中途转 `String`。
+- **换行**：`.gitattributes` 已固定源码 LF、`*.bat` / `*.ps1` 保持 CRLF；仓库内不介入 `core.autocrlf`。
+
+## 版本约束备忘
+
+- **git2 0.21 是破坏性升级**（相对 0.20）：`Reference::shorthand()`、`Remote::url()`、`Commit::summary()`、`StatusEntry::path()`、`Tag::name()` / `message()` 全部改成返回 `Result`；`StringArray::iter()` 的 Item 是 `Result<Option<&str>>`（`flatten()` 只剥一层）。网上多数示例还停在 0.20 写法，照抄编译不过。
+- **gix（gitoxide）不作为主引擎**：`push`、commit 级 `merge`、`rebase`、`reset` 均未实现，仅保留引擎 trait 以便后续把 `revwalk` / `blame` / `status` 切过去。
+
+## 路线图
+
+| 阶段 | 内容 |
+|---|---|
+| **P0 可用** | 仓库打开 · 分支侧栏 · commit 图 · diff 查看 · 暂存提交 · fetch/pull/push · 设置页 |
+| **P1 对标 Fork** | merge / rebase / cherry-pick · 三方冲突解决器 · stash / tag · blame · 交互式 rebase · 多仓库 tab · GitHub / GitLab 集成 · commit-graph 加速 |
+| **P2 打磨** | gix 只读后端 · 图片 diff · 主题与键位 · 自动更新 · 三端安装包 |
+
+## 文档
+
+- 技术方案 v0.2：<https://www.yuque.com/hualawuhen-civn2/qvg4dp/gitfrost-01-tech-design>
+- 需求单（TAPD）：<https://www.tapd.cn/tapd_fe/56916001/story/detail/1156916001001000293>
+- 变更记录：[ChangeLog.txt](./ChangeLog.txt)
+
+## 许可证
+
+MIT，见 `Cargo.toml` 的 `license` 字段。
