@@ -2,7 +2,7 @@
 
 跨平台 Git 桌面客户端，对标 Fork。Rust 内核 + Tauri 2 + React，目标三端（Windows / macOS / Linux）。
 
-> **当前状态：P0 已完成（v0.2.0）。** 打开仓库 → 改动 → 暂存 → 提交 → 推送这条日常循环已经跑通，可以直接拿来管仓库。功能进度见 [ChangeLog.txt](./ChangeLog.txt)。
+> **当前状态：P0 已完成（v0.2.0）。** 打开仓库 → 改动 → 暂存 → 提交 → 推送这条日常循环已经跑通，可以直接拿来管仓库。功能进度见 `ChangeLog.txt`。
 
 ## 设计取向
 
@@ -173,9 +173,7 @@ git push origin main --follow-tags
 
 ## 文档
 
-- 技术方案 v0.2：<https://www.yuque.com/hualawuhen-civn2/qvg4dp/gitfrost-01-tech-design>
-- 需求单（TAPD）：<https://www.tapd.cn/tapd_fe/56916001/story/detail/1156916001001000293>
-- 变更记录：[ChangeLog.txt](./ChangeLog.txt)
+变更记录见 `ChangeLog.txt`，逐版本记录已完成的功能与已知限制。
 
 ## 许可证
 
