@@ -25,6 +25,18 @@ pub enum ErrCode {
     NotARepo,
     /// Git 仓库处于空状态（无任何提交）
     EmptyRepo,
+    /// 目标已存在（分支、标签、文件）
+    AlreadyExists,
+    /// 分支不存在
+    BranchNotFound,
+    /// 分支未合入，`-d` 拒绝删除
+    NotMerged,
+    /// 工作区有未提交改动，操作会覆盖本地内容
+    DirtyWorktree,
+    /// 目标是当前分支，不能删改
+    CurrentBranch,
+    /// 名称不合法（空、含非法字符、以 - 开头）
+    InvalidName,
 }
 
 /// IPC 错误信封，对齐技术方案 7.1 节。
@@ -130,4 +142,50 @@ pub struct RepoInfo {
     pub branch_count: usize,
     /// 标签数
     pub tag_count: usize,
+}
+
+/// 本地分支信息（侧栏一行）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchInfo {
+    /// 分支名（短名，不含 `refs/heads/`）
+    pub name: String,
+    /// 是否当前检出分支
+    pub is_head: bool,
+    /// 上游分支（如 `origin/main`），未设置则 None
+    pub upstream: Option<String>,
+    /// 领先上游的提交数
+    pub ahead: usize,
+    /// 落后上游的提交数
+    pub behind: usize,
+    /// 分支尖端短 sha
+    pub tip_short: Option<String>,
+    /// 分支尖端提交标题
+    pub tip_summary: Option<String>,
+    /// 分支尖端提交时间（Unix 秒）
+    pub tip_time: Option<i64>,
+}
+
+/// 分支列表快照。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchList {
+    pub local: Vec<BranchInfo>,
+    /// 当前分支；detached HEAD 或空仓库时为 None
+    pub head: Option<String>,
+}
+
+/// git 运行环境探测结果。
+///
+/// `meets_minimum = false` 时只读功能仍可用（git2 不依赖它），
+/// 所有写操作前必须检查这个字段。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitEnv {
+    /// git 可执行文件路径
+    pub path: String,
+    /// 原始版本号，如 `2.43.0`
+    pub version: String,
+    /// 是否达到 2.30 下限
+    pub meets_minimum: bool,
 }

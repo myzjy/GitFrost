@@ -12,6 +12,48 @@ GitFrost ChangeLog
 
 
 ================================================================================
+2026-12-02 · v0.1.1 · P0-2 分支侧栏（首次接入 git CLI 写路径）
+================================================================================
+关联需求：TAPD 1156916001001000293（GitFrost 项目立项）
+标签：v0.1.1
+
+[新增] crates/gitfrost-git/src/cli.rs —— git CLI 执行器，写路径的唯一出口
+       · 统一 -c core.quotepath=false：中文路径不被转义
+       · 强制 LC_ALL=C：stderr 要做关键字匹配，不能被本地化
+       · 强制 GIT_TERMINAL_PROMPT=0：GUI 里等输入就是永久挂起
+       · Windows 下 CREATE_NO_WINDOW，不弹控制台黑框
+       · detect_git 探测版本与路径；ensure_write_ready 低于 2.30 拒绝写（风险 R9）
+       · stderr → 错误码：alreadyExists / notMerged / dirtyWorktree /
+         currentBranch / branchNotFound / invalidName / notARepo
+[新增] crates/gitfrost-git/src/branch.rs —— 分支读写
+       · list_branches 走 git2：名称 / isHead / 上游 / ahead-behind / tip 信息
+       · 新建 / 切换 / 删除 / 重命名走 git CLI（switch、branch -d|-D、branch -m）
+       · 分支名先过 git_branch_name_is_valid，不自己实现 ref 规则
+       · 写操作后直接回传最新分支列表，前端不用二次拉取
+[新增] IPC 契约：BranchInfo / BranchList / GitEnv，新增 6 个错误码
+[新增] Tauri 命令：git_detect / branch_list / branch_create /
+       branch_switch / branch_delete / branch_rename
+[新增] 前端分支侧栏
+       · 当前分支高亮，显示上游 ahead/behind 与 tip 提交标题
+       · 点击行切换；行内重命名 / 删除（hover 出现，当前分支禁删）
+       · 弹窗：新建（可填起点、创建后切换）、重命名、删除（强制删除开关）
+       · 错误留在弹窗内展示（重名 / 非法名 / 未合入，改完可直接重试）
+       · 顶部 toast 报操作结果；侧栏底部显示 git 版本，过低则禁用所有写操作
+[新增] 16 个单测：6 个 stderr 映射（含多行只取首行），
+       10 个真实临时仓库上的分支读写（重名 / 非法名 / 脏工作区 / 未合入 / 当前分支）
+       全仓 28 个测试通过
+
+[修复] 仓库发现与错误码映射抽成 discover()，open_repo 与分支模块共用，避免两处漂移
+
+[变更] 版本号 0.1.0 → 0.1.1
+
+未完成（P0 剩余）：commit 图 · diff 查看 · 暂存 / 取消暂存 · 提交 ·
+       fetch / pull / push · 设置页
+环境备注：tauri dev 运行期间会占住 target 构建锁，此时 cargo check 报
+       os error 5（拒绝访问）；等 dev 构建间隙再验证，或换 CARGO_TARGET_DIR。
+
+
+================================================================================
 2026-12-02 · v0.1.0 · 项目骨架 + P0-1 仓库打开
 ================================================================================
 关联需求：TAPD 1156916001001000293（GitFrost 项目立项）

@@ -19,7 +19,13 @@ export type IpcErrorCode =
   | "conflict"
   | "cancelled"
   | "notARepo"
-  | "emptyRepo";
+  | "emptyRepo"
+  | "alreadyExists"
+  | "branchNotFound"
+  | "notMerged"
+  | "dirtyWorktree"
+  | "currentBranch"
+  | "invalidName";
 
 /** 后端返回的运行时信息，用于验证 IPC 链路是否打通 */
 export interface AppInfo {
@@ -74,9 +80,88 @@ export interface RepoInfo {
   tagCount: number;
 }
 
+/** 本地分支（侧栏一行） */
+export interface BranchInfo {
+  name: string;
+  isHead: boolean;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  tipShort: string | null;
+  tipSummary: string | null;
+  tipTime: number | null;
+}
+
+/** 分支列表快照 */
+export interface BranchList {
+  local: BranchInfo[];
+  head: string | null;
+}
+
+/**
+ * git 运行环境。
+ * meetsMinimum = false 时只读仍可用，写操作必须禁用并提示升级。
+ */
+export interface GitEnv {
+  path: string;
+  version: string;
+  meetsMinimum: boolean;
+}
+
 /** 打开仓库，后端走 Repository::discover，子目录也能命中 */
 export function openRepo(path: string): Promise<RepoInfo> {
   return invoke<RepoInfo>("repo_open", { path });
+}
+
+/** 探测本机 git（版本 + 路径 + 是否满足写操作下限） */
+export function gitDetect(): Promise<GitEnv> {
+  return invoke<GitEnv>("git_detect");
+}
+
+/** 本地分支列表 */
+export function branchList(path: string): Promise<BranchList> {
+  return invoke<BranchList>("branch_list", { path });
+}
+
+/** 新建分支；checkout 为 true 时创建后立即切换 */
+export function branchCreate(
+  path: string,
+  name: string,
+  startPoint: string | null,
+  checkout: boolean,
+): Promise<BranchList> {
+  return invoke<BranchList>("branch_create", {
+    path,
+    name,
+    startPoint,
+    checkout,
+  });
+}
+
+/** 切换分支 */
+export function branchSwitch(
+  path: string,
+  name: string,
+): Promise<BranchList> {
+  return invoke<BranchList>("branch_switch", { path, name });
+}
+
+/** 删除分支；force 为 true 时丢弃未合入提交（git branch -D） */
+export function branchDelete(
+  path: string,
+  name: string,
+  force: boolean,
+): Promise<BranchList> {
+  return invoke<BranchList>("branch_delete", { path, name, force });
+}
+
+/** 重命名分支 */
+export function branchRename(
+  path: string,
+  oldName: string,
+  newName: string,
+): Promise<BranchList> {
+  return invoke<BranchList>("branch_rename", { path, oldName, newName });
 }
 
 /**

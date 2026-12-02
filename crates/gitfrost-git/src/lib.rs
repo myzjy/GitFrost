@@ -9,13 +9,19 @@
 //! CLI 解析硬约束：一律 `-c core.quotepath=false` + `-z`（NUL 分隔），
 //! 规避中文 / 空格 / emoji / 换行路径。这个决定从第一行解析代码就要落地。
 //!
-//! 当前进度：git 版本探测 + 仓库打开（`open_repo`，只读快照）。
+//! 当前进度：git 版本探测 + 仓库打开（只读快照）+ 分支列表与分支操作。
 
 use std::fmt;
 use std::path::Path;
 
 use git2::{BranchType, Oid, Repository, Status, StatusOptions};
 use gitfrost_ipc::{ErrCode, IpcError, IpcResult, RemoteInfo, RepoInfo, RepoStatusStat};
+
+mod branch;
+mod cli;
+
+pub use branch::{create_branch, delete_branch, list_branches, rename_branch, switch_branch};
+pub use cli::detect_git;
 
 /// git 最低可用版本：低于此版本禁用写操作，但仍允许只读（见风险 R9）。
 pub const MINIMUM_GIT: GitVersion = GitVersion {
@@ -94,21 +100,7 @@ const WT_FLAGS: Status = Status::WT_MODIFIED
 ///
 /// 只读，不改 index，不写任何文件。
 pub fn open_repo(path: &Path) -> IpcResult<RepoInfo> {
-    if !path.exists() {
-        return Err(IpcError::new(
-            ErrCode::NotFound,
-            format!("路径不存在：{}", path.display()),
-        ));
-    }
-
-    let repo = Repository::discover(path).map_err(|err| match err.code() {
-        git2::ErrorCode::NotFound => IpcError::new(
-            ErrCode::NotARepo,
-            format!("{} 不是 Git 仓库", path.display()),
-        )
-        .with_hint("请选择包含 .git 的目录，或仓库内的任意子目录"),
-        _ => IpcError::new(ErrCode::Internal, err.message().to_string()),
-    })?;
+    let repo = discover(path)?;
 
     let git_dir = repo.path().to_path_buf();
     let workdir = repo.workdir().map(Path::to_path_buf);
@@ -150,6 +142,27 @@ pub fn open_repo(path: &Path) -> IpcResult<RepoInfo> {
             .tag_names(None)
             .map(|names| names.iter().flatten().count())
             .unwrap_or(0),
+    })
+}
+
+/// 向上发现仓库并统一错误映射。
+///
+/// `open_repo` 与分支模块共用一个入口，避免错码映射在两处漂移。
+pub(crate) fn discover(path: &Path) -> IpcResult<Repository> {
+    if !path.exists() {
+        return Err(IpcError::new(
+            ErrCode::NotFound,
+            format!("路径不存在：{}", path.display()),
+        ));
+    }
+
+    Repository::discover(path).map_err(|err| match err.code() {
+        git2::ErrorCode::NotFound => IpcError::new(
+            ErrCode::NotARepo,
+            format!("{} 不是 Git 仓库", path.display()),
+        )
+        .with_hint("请选择包含 .git 的目录，或仓库内的任意子目录"),
+        _ => IpcError::new(ErrCode::Internal, err.message().to_string()),
     })
 }
 
@@ -275,7 +288,7 @@ fn read_remotes(repo: &Repository) -> Vec<RemoteInfo> {
 }
 
 /// 短 sha（7 位）。
-fn short_oid(oid: Oid) -> String {
+pub(crate) fn short_oid(oid: Oid) -> String {
     let full = oid.to_string();
     full[..7.min(full.len())].to_string()
 }
@@ -284,7 +297,7 @@ fn short_oid(oid: Oid) -> String {
 ///
 /// 非 UTF-8 字节（Windows 上的 GBK 老目录）会变成替换字符 —— 这是 IPC 边界
 /// 的已知取舍，方案 9.1 要求后续改为字节数组通道。当前阶段先保证不 panic。
-fn normalize(path: &Path) -> String {
+pub(crate) fn normalize(path: &Path) -> String {
     let raw = path.to_string_lossy().into_owned();
     // git2 的 discover / repo.path() 返回的路径混用正斜杠（`C:/a/b`），
     // 与 Windows 原生反斜杠不一致，界面上会出现混合分隔符。
