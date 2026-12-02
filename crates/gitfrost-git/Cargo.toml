@@ -4,12 +4,14 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "GitFrost Git 引擎适配层：读走 git2，写走 git CLI"
+description = "GitFrost Git engine adapter: reads through git2, writes through the git CLI"
 
 [dependencies]
 gitfrost-ipc = { path = "../gitfrost-ipc" }
-# Lane geometry is pure data, so the graph crate stays free of git2 and is unit
-# tested without a repository
+# Lane geometry and unified diff parsing are pure data, so these crates stay
+# free of git2 and are unit tested without a repository
 gitfrost-graph = { path = "../gitfrost-graph" }
-# 读路径（status / refs / HEAD / remotes）走 libgit2；写路径后续接 git CLI
+gitfrost-diff = { path = "../gitfrost-diff" }
+# Reads (status / refs / HEAD / remotes) go through libgit2; writes go through
+# the git CLI
 git2 = "0.21"

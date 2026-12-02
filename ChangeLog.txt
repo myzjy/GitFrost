@@ -12,6 +12,59 @@ GitFrost ChangeLog
 
 
 ================================================================================
+2026-12-02 · v0.1.4 · P0-4 变更列表、diff 查看与 hunk 级暂存
+================================================================================
+关联需求：TAPD 1156916001001000293（GitFrost 项目立项）· P0 子单 1156916001001000294
+标签：v0.1.4
+
+[新增] crates/gitfrost-diff —— unified diff 解析与 patch 重组（零依赖、纯逻辑）
+       · header + hunk + 双行号 + 增删统计；每个 hunk 的原文本逐字保留，
+         暂存时用「header + 选中 hunk」重拼补丁，跳行造成的偏移由 git apply
+         自己吸收，不需要重写 hunk 头
+       · 未跟踪文件没有 diff 输出，synthetic_add 合成一份全新增 patch 再回到
+         同一个解析器 —— 行号规则不可能与真实 diff 不一致
+       · 二进制（Binary files / GIT binary patch）、CRLF、`\ No newline`、
+         省略行数的 hunk 头都有单测兜底
+[新增] crates/gitfrost-git/status.rs —— 文件级状态（读走 git2）
+       · 索引侧 / 工作区侧分开报：同一个文件可能两边都改过，压成一个状态
+         字母会让面板和 git 对不上
+       · 分类规则与 open_repo 的计数器一致：冲突单列、WT_NEW 算未跟踪
+       · 开启 renames_head_to_index 检测暂存重命名。注意 git2 的
+         StatusEntry::path() 对重命名返回的是【旧路径】，当前路径必须从
+         head_to_index().new_file() 取 —— 这是本次真实踩到的坑
+[新增] crates/gitfrost-git/diff.rs —— 单文件 diff + 文件级 / hunk 级暂存
+       · 读：git diff（会应用 .gitattributes 的过滤器，libgit2 里得自己重写）
+       · 写：git add -A / git restore --staged；单个 hunk 走
+         git apply --cached [--reverse]，也就是 git add -p 的内部机制，
+         hooks 与过滤器天然生效
+       · 空仓库没有 HEAD，取消暂存降级为 git rm --cached -r
+       · 路径校验：拒绝空串、以 - 开头、绝对路径、含 ..
+[新增] cli.rs：run_git_input —— 补丁从 stdin 喂给 git apply；写入放独立线程，
+       否则两个管道同时写满会互锁
+[新增] 错误码 outOfDate —— 补丁已经打不上（文件在两步之间被改过）时提示
+       刷新；顺手把 "did not match any file" 从 branchNotFound 里分离出来
+[新增] IPC：FileStatus / WorktreeStatus / FileDiff / DiffHunk / DiffLine
+[新增] 命令 status_read / diff_file / stage_paths / unstage_paths /
+       stage_hunk / unstage_hunk（写路径统一返回最新 WorktreeStatus）
+[新增] src/components/ChangesPanel.tsx —— 右侧变更列
+       · 已暂存 / 未暂存分组，徽标按 A/M/D/R/T/U 着色
+       · 路径过长时先省略目录、保住文件名；单行操作 hover 才出现
+[新增] src/components/DiffPanel.tsx —— 统一 diff 视图
+       · 双行号 + 增删背景色，hunk 头右侧「暂存此段 / 取消暂存此段」
+       · 长行横向滚动不折行；长文件用 content-visibility 跳过视口外的 hunk，
+         不为一个 diff 面板引入编辑器运行时
+[变更] 工作区从两栏变三栏：分支 | 内容（提交图或 diff） | 变更
+       · 点文件在内容区打开 diff，再点同一行回到提交图
+       · 暂存后自动跟到「已暂存」侧，不会把用户停在空 diff 上
+[变更] 打开仓库时状态读取失败不再阻塞整个流程（裸仓库没有工作区）
+[文档] 语言包新增 29 条文案，key 完整性由 satisfies 在编译期守住
+
+[验证] cargo test --workspace → 69 passed（diff 13 + git 50 + graph 6）
+       cargo check --workspace --all-targets → 零警告
+       tsc --noEmit → 0 错误；vite build → 267 KB JS / 20 KB CSS
+
+
+================================================================================
 2026-12-02 · v0.1.3 · P0-3 提交图（lane 分配 + 分页 revwalk + Canvas 绘制）
 ================================================================================
 关联需求：TAPD 1156916001001000293（GitFrost 项目立项）· P0 子单 1156916001001000294

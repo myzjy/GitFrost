@@ -39,6 +39,8 @@ pub enum ErrCode {
     CurrentBranch,
     /// Invalid name (empty, illegal characters, leading `-`)
     InvalidName,
+    /// The file changed between reading and writing (a patch no longer applies)
+    OutOfDate,
 }
 
 /// IPC error envelope, aligned with section 7.1 of the technical design.
@@ -283,4 +285,114 @@ pub struct CommitPage {
     pub max_lanes: u16,
     /// Resolved HEAD oid; None for an empty repository or an unborn branch
     pub head: Option<String>,
+}
+
+/// Kind of change on one side (index or working tree) of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    TypeChanged,
+    Untracked,
+    Conflicted,
+}
+
+/// One row of the changes list.
+///
+/// A file can be changed on both sides at once (staged edit plus a further
+/// unstaged edit), which is why the two kinds are reported separately instead
+/// of collapsing into a single status letter.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileStatus {
+    /// Repository-relative path, forward slashes
+    pub path: String,
+    /// Previous path for a staged rename
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orig_path: Option<String>,
+    /// Change between HEAD and the index
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_kind: Option<ChangeKind>,
+    /// Change between the index and the working tree
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_kind: Option<ChangeKind>,
+    pub is_conflicted: bool,
+}
+
+/// Working tree snapshot driving the changes panel.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeStatus {
+    pub head_branch: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    /// No commits yet: unstaging falls back to `git rm --cached`
+    pub is_empty: bool,
+    /// Sorted by path
+    pub files: Vec<FileStatus>,
+    pub staged: usize,
+    pub unstaged: usize,
+    pub untracked: usize,
+    pub conflicted: usize,
+}
+
+/// Role of one diff line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiffLineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+/// One rendered diff line.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffLine {
+    pub kind: DiffLineKind,
+    /// 1-based old-side number; None for added lines
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_no: Option<u32>,
+    /// 1-based new-side number; None for removed lines
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_no: Option<u32>,
+    pub text: String,
+}
+
+/// One `@@` block. `index` is the position inside `FileDiff::hunks` and is what
+/// the frontend sends back to stage a single hunk.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffHunk {
+    pub index: u32,
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+    /// Enclosing function / class context printed after the `@@`
+    pub heading: String,
+    pub lines: Vec<DiffLine>,
+}
+
+/// Structured diff of a single file.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDiff {
+    /// Repository-relative path, forward slashes
+    pub path: String,
+    /// True when the diff compares HEAD with the index
+    pub staged: bool,
+    pub binary: bool,
+    /// Too large to render: only the counters below are meaningful
+    pub truncated: bool,
+    pub is_untracked: bool,
+    /// Whether the UI may offer hunk-level staging (whole-file cases cannot)
+    pub hunk_stageable: bool,
+    pub additions: u32,
+    pub deletions: u32,
+    pub hunks: Vec<DiffHunk>,
 }

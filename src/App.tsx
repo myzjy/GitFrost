@@ -4,7 +4,9 @@ import BranchDialog, {
   type BranchDialogResult,
 } from "./components/BranchDialog";
 import BranchSidebar from "./components/BranchSidebar";
+import ChangesPanel from "./components/ChangesPanel";
 import CommitGraph from "./components/CommitGraph";
+import DiffPanel from "./components/DiffPanel";
 import LocaleSwitch from "./components/LocaleSwitch";
 import { t, useLocale, type MessageKey } from "./i18n";
 import { localizeError } from "./lib/errors";
@@ -19,11 +21,18 @@ import {
   isTauri,
   openRepo,
   pickRepoDir,
+  stageHunk,
+  stagePaths,
+  statusRead,
   toIpcError,
+  unstageHunk,
+  unstagePaths,
   type BranchList,
+  type FileStatus,
   type GitEnv,
   type IpcError,
   type RepoInfo,
+  type WorktreeStatus,
 } from "./lib/ipc";
 
 const RECENT_KEY = "gitfrost.recentRepos";
@@ -102,6 +111,14 @@ export default function App() {
   const [openError, setOpenError] = useState<IpcError | null>(null);
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [dialogError, setDialogError] = useState<IpcError | null>(null);
+  // Changes panel snapshot plus the row currently open in the diff panel.
+  const [worktree, setWorktree] = useState<WorktreeStatus | null>(null);
+  const [selection, setSelection] = useState<{
+    path: string;
+    staged: boolean;
+  } | null>(null);
+  // Bumped after a write so the diff panel refetches the same selection.
+  const [diffToken, setDiffToken] = useState(0);
   const inTauri = isTauri();
   // Subscribing here re-renders the whole tree on a locale switch; every child
   // calls t() during render, so one subscription is enough.
@@ -125,6 +142,20 @@ export default function App() {
     };
   }, [inTauri]);
 
+  /**
+   * Loads the working tree snapshot into its own state.
+   *
+   * Deliberately non-fatal: a bare repository has no working tree, and a status
+   * failure must not stop the repository from opening.
+   */
+  const loadWorktree = useCallback(async (path: string) => {
+    try {
+      setWorktree(await statusRead(path));
+    } catch {
+      setWorktree(null);
+    }
+  }, []);
+
   const openPath = useCallback(async (path: string) => {
     setBusy(true);
     setOpenError(null);
@@ -133,6 +164,8 @@ export default function App() {
       const [info, list] = await Promise.all([openRepo(path), branchList(path)]);
       setRepo(info);
       setBranches(list);
+      setSelection(null);
+      await loadWorktree(info.path);
 
       const entry: RecentEntry = {
         path: info.path,
@@ -161,7 +194,7 @@ export default function App() {
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [loadWorktree]);
 
   const pickAndOpen = useCallback(async () => {
     try {
@@ -183,6 +216,8 @@ export default function App() {
         // Switching changes HEAD and the working tree, so refetch the whole
         // snapshot instead of patching fields locally.
         setRepo(await openRepo(repo.path));
+        await loadWorktree(repo.path);
+        setSelection(null);
         setToast({ kind: "ok", messageKey: "toast.switched", params: { name } });
       } catch (err) {
         setToast({
@@ -194,7 +229,7 @@ export default function App() {
         setBusy(false);
       }
     },
-    [repo, busy],
+    [repo, busy, loadWorktree],
   );
 
   const openDialog = useCallback((mode: BranchDialogMode, target?: string) => {
@@ -223,7 +258,11 @@ export default function App() {
         }
 
         setBranches(list);
+        // A create + checkout moves HEAD, and any branch operation can shift the
+        // index; one snapshot refetch keeps the changes panel honest.
         setRepo(await openRepo(repo.path));
+        await loadWorktree(repo.path);
+        setSelection(null);
         setDialog(null);
         setToast({ kind: "ok", ...doneToast(dialog, result) });
       } catch (err) {
@@ -234,7 +273,150 @@ export default function App() {
         setBusy(false);
       }
     },
-    [repo, dialog, busy],
+    [repo, dialog, busy, loadWorktree],
+  );
+
+  /**
+   * Replaces the worktree snapshot and mirrors its four counters into the repo
+   * snapshot, so the stats panel and the changes list cannot disagree.
+   */
+  const applyStatus = useCallback((next: WorktreeStatus) => {
+    setWorktree(next);
+    setRepo((prev) =>
+      prev
+        ? {
+            ...prev,
+            status: {
+              staged: next.staged,
+              unstaged: next.unstaged,
+              untracked: next.untracked,
+              conflicted: next.conflicted,
+            },
+          }
+        : prev,
+    );
+  }, []);
+
+  const refreshWorktree = useCallback(async () => {
+    if (!repo) return;
+    try {
+      applyStatus(await statusRead(repo.path));
+    } catch (err) {
+      setToast({
+        kind: "error",
+        messageKey: "toast.statusFailed",
+        error: toIpcError(err),
+      });
+    }
+  }, [repo, applyStatus]);
+
+  /** Clicking the open row again closes the diff and returns to the graph. */
+  const handleSelect = useCallback((file: FileStatus, staged: boolean) => {
+    setSelection((prev) =>
+      prev && prev.path === file.path && prev.staged === staged
+        ? null
+        : { path: file.path, staged },
+    );
+  }, []);
+
+  const handleStage = useCallback(
+    async (paths: string[]) => {
+      if (!repo || paths.length === 0) return;
+      setBusy(true);
+      try {
+        applyStatus(await stagePaths(repo.path, paths));
+        setToast({
+          kind: "ok",
+          messageKey: "toast.staged",
+          params: { count: paths.length },
+        });
+        // The content just moved to the staged side: follow it instead of
+        // leaving the user on an empty diff.
+        setSelection((prev) =>
+          prev && paths.includes(prev.path) ? { ...prev, staged: true } : prev,
+        );
+        setDiffToken((token) => token + 1);
+      } catch (err) {
+        setToast({
+          kind: "error",
+          messageKey: "toast.stageFailed",
+          error: toIpcError(err),
+        });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [repo, applyStatus],
+  );
+
+  const handleUnstage = useCallback(
+    async (paths: string[]) => {
+      if (!repo || paths.length === 0) return;
+      setBusy(true);
+      try {
+        applyStatus(await unstagePaths(repo.path, paths));
+        setToast({
+          kind: "ok",
+          messageKey: "toast.unstaged",
+          params: { count: paths.length },
+        });
+        setSelection((prev) =>
+          prev && paths.includes(prev.path) ? { ...prev, staged: false } : prev,
+        );
+        setDiffToken((token) => token + 1);
+      } catch (err) {
+        setToast({
+          kind: "error",
+          messageKey: "toast.unstageFailed",
+          error: toIpcError(err),
+        });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [repo, applyStatus],
+  );
+
+  const handleStageHunk = useCallback(
+    async (hunkIndex: number) => {
+      if (!repo || !selection) return;
+      setBusy(true);
+      try {
+        applyStatus(await stageHunk(repo.path, selection.path, hunkIndex));
+        setToast({ kind: "ok", messageKey: "toast.hunkStaged" });
+        setDiffToken((token) => token + 1);
+      } catch (err) {
+        setToast({
+          kind: "error",
+          messageKey: "toast.stageFailed",
+          error: toIpcError(err),
+        });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [repo, selection, applyStatus],
+  );
+
+  const handleUnstageHunk = useCallback(
+    async (hunkIndex: number) => {
+      if (!repo || !selection) return;
+      setBusy(true);
+      try {
+        applyStatus(await unstageHunk(repo.path, selection.path, hunkIndex));
+        setToast({ kind: "ok", messageKey: "toast.hunkUnstaged" });
+        setDiffToken((token) => token + 1);
+      } catch (err) {
+        setToast({
+          kind: "error",
+          messageKey: "toast.unstageFailed",
+          error: toIpcError(err),
+        });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [repo, selection, applyStatus],
   );
 
   const openErrorText = openError ? localizeError(openError) : null;
@@ -389,13 +571,29 @@ export default function App() {
           />
 
           <div className="content">
-            {/* Remounting on a branch switch resets the list and the scroll
-                offset, and refreshes the ref badges (they are per-HEAD). */}
-            <CommitGraph
-              key={`${repo.path}:${repo.headBranch ?? repo.headShort ?? "detached"}`}
-              path={repo.path}
-              headShort={repo.headShort}
-            />
+            {selection ? (
+              /* Remounting per selection resets the loading state; `diffToken`
+                 refetches the same file after a write. */
+              <DiffPanel
+                key={`${repo.path}:${selection.path}:${selection.staged}`}
+                repoPath={repo.path}
+                file={selection.path}
+                staged={selection.staged}
+                busy={busy}
+                reloadToken={diffToken}
+                onClose={() => setSelection(null)}
+                onStageHunk={handleStageHunk}
+                onUnstageHunk={handleUnstageHunk}
+              />
+            ) : (
+              /* Remounting on a branch switch resets the list and the scroll
+                 offset, and refreshes the ref badges (they are per-HEAD). */
+              <CommitGraph
+                key={`${repo.path}:${repo.headBranch ?? repo.headShort ?? "detached"}`}
+                path={repo.path}
+                headShort={repo.headShort}
+              />
+            )}
 
             <section className="panel">
               <div className="repo-head">
@@ -510,6 +708,16 @@ export default function App() {
               )}
             </section>
           </div>
+
+          <ChangesPanel
+            status={worktree}
+            selection={selection}
+            busy={busy}
+            onSelect={handleSelect}
+            onStage={handleStage}
+            onUnstage={handleUnstage}
+            onRefresh={refreshWorktree}
+          />
         </div>
       )}
 

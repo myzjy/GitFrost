@@ -161,7 +161,10 @@ fn validate_name(name: &str) -> IpcResult<String> {
 
 /// Resolves the working directory for CLI calls: the working tree for a normal
 /// repository, the `.git` directory itself for a bare one.
-fn repo_root(path: &Path) -> IpcResult<PathBuf> {
+///
+/// Shared with the status / diff modules so every CLI call runs from the same
+/// place.
+pub(crate) fn repo_root(path: &Path) -> IpcResult<PathBuf> {
     let repo = crate::discover(path)?;
     Ok(repo
         .workdir()

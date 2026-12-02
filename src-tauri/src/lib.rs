@@ -4,11 +4,15 @@
 
 use std::path::PathBuf;
 
+// Only names that do not clash with the command functions are imported; the
+// write paths are called fully qualified below.
 use gitfrost_git::{
-    create_branch, delete_branch, detect_git, list_branches, open_repo, rename_branch,
+    create_branch, delete_branch, detect_git, list_branches, open_repo, read_status, rename_branch,
     switch_branch,
 };
-use gitfrost_ipc::{AppInfo, BranchList, CommitPage, GitEnv, IpcResult, RepoInfo};
+use gitfrost_ipc::{
+    AppInfo, BranchList, CommitPage, FileDiff, GitEnv, IpcResult, RepoInfo, WorktreeStatus,
+};
 
 /// Self-check command: confirms the frontend/backend link and runtime info.
 ///
@@ -98,6 +102,52 @@ fn history_page(path: String, offset: usize, limit: usize) -> IpcResult<CommitPa
     gitfrost_git::history_page(&PathBuf::from(path), offset, limit)
 }
 
+/// File-level working tree status driving the changes panel (P0 item five).
+///
+/// Returns the branch / upstream snapshot together with every changed file, so
+/// the panel needs one round trip instead of two.
+#[tauri::command]
+fn status_read(path: String) -> IpcResult<WorktreeStatus> {
+    read_status(&PathBuf::from(path))
+}
+
+/// Structured diff of one file.
+///
+/// `staged = true` compares HEAD with the index, `staged = false` compares the
+/// index with the working tree. The backend decides what can be rendered and
+/// whether hunk-level staging is allowed.
+#[tauri::command]
+fn diff_file(path: String, file: String, staged: bool) -> IpcResult<FileDiff> {
+    gitfrost_git::file_diff(&PathBuf::from(path), &file, staged)
+}
+
+/// Stages whole files (additions, modifications and deletions).
+///
+/// Every write path returns the fresh status so the frontend replaces its state
+/// instead of patching it.
+#[tauri::command]
+fn stage_paths(path: String, files: Vec<String>) -> IpcResult<WorktreeStatus> {
+    gitfrost_git::stage_paths(&PathBuf::from(path), &files)
+}
+
+/// Unstages whole files.
+#[tauri::command]
+fn unstage_paths(path: String, files: Vec<String>) -> IpcResult<WorktreeStatus> {
+    gitfrost_git::unstage_paths(&PathBuf::from(path), &files)
+}
+
+/// Stages one hunk of the working tree diff.
+#[tauri::command]
+fn stage_hunk(path: String, file: String, hunk_index: u32) -> IpcResult<WorktreeStatus> {
+    gitfrost_git::stage_hunk(&PathBuf::from(path), &file, hunk_index)
+}
+
+/// Unstages one hunk of the staged diff.
+#[tauri::command]
+fn unstage_hunk(path: String, file: String, hunk_index: u32) -> IpcResult<WorktreeStatus> {
+    gitfrost_git::unstage_hunk(&PathBuf::from(path), &file, hunk_index)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -111,7 +161,13 @@ pub fn run() {
             branch_switch,
             branch_delete,
             branch_rename,
-            history_page
+            history_page,
+            status_read,
+            diff_file,
+            stage_paths,
+            unstage_paths,
+            stage_hunk,
+            unstage_hunk
         ])
         .run(tauri::generate_context!())
         .expect("GitFrost failed to start");

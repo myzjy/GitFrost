@@ -14,7 +14,7 @@
 //!
 //! Current state: git version probing, repository open (read-only snapshot),
 //! branch listing and branch operations, paged commit history with graph
-//! geometry.
+//! geometry, working tree status, single-file diffs and staging.
 
 use std::fmt;
 use std::path::Path;
@@ -24,11 +24,15 @@ use gitfrost_ipc::{ErrCode, IpcError, IpcResult, RemoteInfo, RepoInfo, RepoStatu
 
 mod branch;
 mod cli;
+mod diff;
 mod history;
+mod status;
 
 pub use branch::{create_branch, delete_branch, list_branches, rename_branch, switch_branch};
 pub use cli::detect_git;
+pub use diff::{file_diff, stage_hunk, stage_paths, unstage_hunk, unstage_paths};
 pub use history::history_page;
+pub use status::read_status;
 
 /// Minimum usable git version: below this, write operations are disabled while
 /// read-only features keep working (see risk R9).
@@ -142,7 +146,7 @@ pub fn open_repo(path: &Path) -> IpcResult<RepoInfo> {
         behind,
         is_bare,
         is_empty,
-        status: read_status(&repo),
+        status: read_status_stat(&repo),
         remotes: read_remotes(&repo),
         branch_count: repo
             .branches(Some(BranchType::Local))
@@ -184,7 +188,9 @@ pub(crate) fn discover(path: &Path) -> IpcResult<Repository> {
 /// For an empty repository HEAD points at a branch that does not exist yet and
 /// `repo.head()` returns `UnbornBranch`; that is treated as "no HEAD" rather than
 /// an error.
-fn read_head(repo: &Repository) -> (Option<String>, Option<String>, Option<String>, Option<i64>) {
+pub(crate) fn read_head(
+    repo: &Repository,
+) -> (Option<String>, Option<String>, Option<String>, Option<i64>) {
     let Ok(head) = repo.head() else {
         return (None, None, None, None);
     };
@@ -212,7 +218,10 @@ fn read_head(repo: &Repository) -> (Option<String>, Option<String>, Option<Strin
 ///
 /// When there is no upstream (a new branch that was never pushed) this returns
 /// `(None, 0, 0)` instead of an error.
-fn read_tracking(repo: &Repository, branch: Option<&str>) -> (Option<String>, usize, usize) {
+pub(crate) fn read_tracking(
+    repo: &Repository,
+    branch: Option<&str>,
+) -> (Option<String>, usize, usize) {
     let Some(branch_name) = branch else {
         return (None, 0, 0);
     };
@@ -237,14 +246,17 @@ fn read_tracking(repo: &Repository, branch: Option<&str>) -> (Option<String>, us
     (upstream_name, ahead, behind)
 }
 
-/// Counts working tree status entries.
+/// Counts working tree status entries for the repository snapshot.
+///
+/// With file-level detail the snapshot only needs the four counters; the
+/// changes panel asks `status::read_status` for the rows.
 ///
 /// Classification rules:
 /// - Conflicts are counted separately and excluded from staged / unstaged
 ///   (a conflicted file shows up in both views; counting it twice inflates the numbers)
 /// - `WT_NEW` counts as untracked
 /// - Everything else is split into index-side and working-tree-side counters
-fn read_status(repo: &Repository) -> RepoStatusStat {
+fn read_status_stat(repo: &Repository) -> RepoStatusStat {
     let mut opts = StatusOptions::new();
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)

@@ -2,7 +2,7 @@
 
 跨平台 Git 桌面客户端，对标 Fork。Rust 内核 + Tauri 2 + React，目标三端（Windows / macOS / Linux）。
 
-> **当前状态：P0 开发中。** 已实现「打开仓库」「分支侧栏」「commit 图」，还不能替代日常命令行。功能进度见 [ChangeLog.txt](./ChangeLog.txt)。
+> **当前状态：P0 开发中。** 已实现「打开仓库」「分支侧栏」「commit 图」「变更列表与 diff 暂存」，还不能替代日常命令行。功能进度见 [ChangeLog.txt](./ChangeLog.txt)。
 
 ## 设计取向
 
@@ -31,7 +31,7 @@ GitFrost/
 ├─ package.json               # 前端脚本与依赖
 ├─ src/                       # React UI
 │  ├─ App.tsx                 # 仓库打开页（当前唯一视图）
-│  ├─ components/             # 提交图、分支侧栏、分支弹窗、语言切换
+│  ├─ components/             # 提交图、变更列表、diff 面板、分支侧栏、分支弹窗、语言切换
 │  ├─ i18n/                   # 语言包（zh-CN / en-US）+ t() / useLocale()
 │  ├─ lib/ipc.ts              # invoke 封装、DTO 类型、错误归一
 │  ├─ lib/errors.ts           # 错误码 → 本地化文案
@@ -39,9 +39,9 @@ GitFrost/
 │  └─ styles.css
 ├─ crates/
 │  ├─ gitfrost-core/          # 领域层：错误模型（不依赖 Tauri）
-│  ├─ gitfrost-git/           # 引擎适配：仓库读取、分支、分页历史
+│  ├─ gitfrost-git/           # 引擎适配：仓库读取、分支、分页历史、状态、diff 与暂存
 │  ├─ gitfrost-graph/         # 提交图 lane 分配算法（纯逻辑，可单测）
-│  ├─ gitfrost-diff/          # diff DTO 与降级阈值
+│  ├─ gitfrost-diff/          # unified diff 解析、hunk 模型、patch 重组（纯逻辑）
 │  └─ gitfrost-ipc/           # 跨语言契约（camelCase）
 └─ src-tauri/                 # 窗口、命令装配、图标、capability
 ```
@@ -54,10 +54,13 @@ GitFrost/
 |---|---|
 | 打开仓库 | 选中目录后 `Repository::discover`，**仓库内任意子目录都能向上找到 `.git`** |
 | 仓库概览 | 分支、HEAD 短 sha / 标题 / 时间、上游、ahead / behind、裸仓库与空仓库识别 |
-| 工作区计数 | staged / unstaged / untracked / conflicted 四类统计（暂不给文件明细） |
+| 工作区计数 | staged / unstaged / untracked / conflicted 四类统计 |
 | 远端与分支 | 远端 URL 列表、本地分支数、标签数 |
 | 分支侧栏 | 本地分支列表（上游 / ahead-behind / tip 提交），点击切换；新建 / 重命名 / 删除走 git CLI |
 | 提交图 | 分页历史（默认 200 条/页）+ lane 分配 + Canvas 绘制，分叉与合并、分支 / tag / 远端徽标、滚到底自动翻页 |
+| 变更列表 | 右侧三栏里的文件清单：已暂存 / 未暂存分组，状态徽标（A/M/D/R/T/U/!）、重命名原路径、单行暂存与整组暂存 |
+| diff 查看 | 统一 diff：双行号、增删背景色、hunk 头与所属函数；二进制 / 超大文件降级为提示，不渲染 |
+| 暂存 | 文件级 `git add -A` / `git restore --staged`；**hunk 级** `git apply --cached [--reverse]`，与 `git add -p` 同一机制 |
 | 最近打开 | 本地持久化 8 条，路径失效自动剔除 |
 | git 版本探测 | 解析 `git --version`，低于 2.30 时禁用写操作并提示升级 |
 | 多语言 | 界面文案全部走 JSON 语言包，中 / 英一键切换并记忆；错误按 `code` 本地化，git 原始报错降级为技术细节 |
@@ -71,6 +74,15 @@ GitFrost/
 3. **只画视口。** Canvas 位图高度等于视口高度并随滚动平移，行只渲染视口 ±8 行；翻页按 offset 追加，`below` 里的 lane 保证贯穿线在分页边界也连续。
 
 已知代价：每次分页都从 HEAD 重放 lane 状态，深跳是 O(offset)；等 P1 的 commit-graph 任务再换增量索引。
+
+## diff 与 hunk 级暂存是怎么做的
+
+1. **读走 `git diff`，不走 libgit2。** 单文件 diff 会应用 `.gitattributes` 里的过滤器（LFS、CRLF 转换），这些在 libgit2 里得自己重实现；一个文件一次进程，开销可以接受。未跟踪文件没有 diff 输出，改用内容合成一份全新增的 patch。
+2. **解析与重组都在 `gitfrost-diff`。** 每个 hunk 的原文本原样保留，暂存时用 `header + 选中 hunk` 重新拼出补丁——`git apply` 自己会处理跳行产生的偏移，不需要重写 hunk 头。
+3. **写走 CLI。** 整个文件用 `git add -A` / `git restore --staged`；单个 hunk 用 `git apply --cached`（取消暂存加 `--reverse`），就是 `git add -p` 的内部机制，过滤器与 hooks 天然生效。空仓库没有 HEAD，取消暂存降级为 `git rm --cached`。
+4. **后端无状态。** 暂存请求只传 `(path, hunkIndex)`，后端重新读 diff 再取那一段。文件在两步之间被改过时，`git apply` 报错映射成 `outOfDate`，前端提示刷新——比信任前端上传的补丁安全。
+
+降级阀值写在 `gitfrost-diff` 里，不由 UI 决定：单文件 > 2 MB 或 > 20000 行只给统计，二进制文件不给 hunk。新增 / 删除文件只能整文件暂存（反向应用单个 hunk 会把 index 推进一个无法检出的状态）。
 
 ## 环境要求
 
@@ -121,7 +133,7 @@ npm run tauri build    # 产出可安装的桌面程序
 
 | 阶段 | 内容 |
 |---|---|
-| **P0 可用** | 仓库打开 ✅ · 分支侧栏 ✅ · commit 图 ✅ · diff 查看 · 暂存提交 · fetch/pull/push · 设置页 |
+| **P0 可用** | 仓库打开 ✅ · 分支侧栏 ✅ · commit 图 ✅ · diff 查看 ✅ · 暂存 ✅ · 提交 · fetch/pull/push · 设置页 |
 | **P1 对标 Fork** | merge / rebase / cherry-pick · 三方冲突解决器 · stash / tag · blame · 交互式 rebase · 多仓库 tab · GitHub / GitLab 集成 · commit-graph 加速 |
 | **P2 打磨** | gix 只读后端 · 图片 diff · 主题与键位 · 自动更新 · 三端安装包 |
 
@@ -131,7 +143,7 @@ npm run tauri build    # 产出可安装的桌面程序
 
 | 版本 | 含义 |
 |---|---|
-| 0.1.x | **P0 阶段**（当前，v0.1.3 = 提交图） |
+| 0.1.x | **P0 阶段**（当前，v0.1.4 = 变更列表与 diff 暂存） |
 | 0.2.0 | P0 完成，可替代日常提交循环 |
 | 0.3.0 | P1 完成，功能面对标 Fork 主体 |
 | 1.0.0 | P2 完成，三端安装包齐备、可对外分发 |

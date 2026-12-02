@@ -10,7 +10,7 @@
 //! - Force `GIT_TERMINAL_PROMPT=0`: a GUI has no terminal, so waiting for input hangs forever
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 
 use gitfrost_ipc::{ErrCode, GitEnv, IpcError, IpcResult};
 
@@ -121,26 +121,68 @@ pub fn ensure_write_ready() -> IpcResult<GitEnv> {
 /// On failure the stderr is mapped into an `IpcError` carrying a `code` — the
 /// frontend branches on that code only.
 pub fn run_git(cwd: &Path, args: &[&str]) -> IpcResult<String> {
-    let git = resolve_git(None);
+    exec(cwd, args, None)
+}
 
-    let output = base_command(&git)
-        .current_dir(cwd)
+/// Runs git with a payload on stdin.
+///
+/// Only `git apply` uses this today: hunk-level staging hands the patch to git
+/// on stdin rather than writing a temporary file (no cleanup on crash, no
+/// permission surprises in the temp directory).
+pub fn run_git_input(cwd: &Path, args: &[&str], stdin: &str) -> IpcResult<String> {
+    exec(cwd, args, Some(stdin))
+}
+
+fn exec(cwd: &Path, args: &[&str], stdin: Option<&str>) -> IpcResult<String> {
+    let git = resolve_git(None);
+    let mut cmd = base_command(&git);
+    cmd.current_dir(cwd)
         .arg("-c")
         .arg("core.quotepath=false")
-        .args(args)
-        .output()
-        .map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                IpcError::new(
-                    ErrCode::GitMissing,
-                    format!("git executable not found ({})", git.display()),
-                )
-                .with_hint("install Git and restart GitFrost")
-            } else {
-                IpcError::new(ErrCode::Internal, format!("failed to run git: {err}"))
-            }
-        })?;
+        .args(args);
 
+    let Some(payload) = stdin else {
+        let output = cmd.output().map_err(|err| spawn_error(&git, err))?;
+        return collect(output);
+    };
+
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|err| spawn_error(&git, err))?;
+
+    // Feed stdin from a worker thread: git may start writing output before it
+    // has read everything, and once both pipe buffers fill up the two processes
+    // deadlock against each other.
+    let mut pipe = child.stdin.take().expect("stdin was piped");
+    let payload = payload.to_string();
+    let writer = std::thread::spawn(move || {
+        use std::io::Write;
+        // A broken pipe here means git already failed; the wait result wins.
+        let _ = pipe.write_all(payload.as_bytes());
+    });
+
+    let output = child.wait_with_output().map_err(|err| {
+        IpcError::new(ErrCode::Internal, format!("failed to wait for git: {err}"))
+    })?;
+    let _ = writer.join();
+
+    collect(output)
+}
+
+fn spawn_error(git: &Path, err: std::io::Error) -> IpcError {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        IpcError::new(
+            ErrCode::GitMissing,
+            format!("git executable not found ({})", git.display()),
+        )
+        .with_hint("install Git and restart GitFrost")
+    } else {
+        IpcError::new(ErrCode::Internal, format!("failed to run git: {err}"))
+    }
+}
+
+fn collect(output: Output) -> IpcResult<String> {
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -166,7 +208,21 @@ pub fn map_stderr(stderr: &str) -> IpcError {
 
     let lower = text.to_ascii_lowercase();
 
-    let (code, hint) = if lower.contains("not a git repository") {
+    let (code, hint) = if lower.contains("patch does not apply")
+        || lower.contains("while searching for")
+        || lower.contains("does not exist in index")
+        || lower.contains("unrecognized input")
+    {
+        (
+            ErrCode::OutOfDate,
+            Some("the file changed since it was loaded; refresh the changes list and retry"),
+        )
+    } else if lower.contains("did not match any file") {
+        (
+            ErrCode::NotFound,
+            Some("the file is no longer changed; refresh the changes list"),
+        )
+    } else if lower.contains("not a git repository") {
         (
             ErrCode::NotARepo,
             Some("pick the directory that contains .git"),
@@ -269,5 +325,28 @@ mod tests {
         let err = map_stderr("something entirely unexpected");
         assert!(matches!(err.code, ErrCode::Internal));
         assert!(err.hint.is_none());
+    }
+
+    #[test]
+    fn maps_stale_patch_to_out_of_date() {
+        let err = map_stderr("error: patch does not apply");
+        assert!(matches!(err.code, ErrCode::OutOfDate));
+        assert!(err.hint.is_some());
+    }
+
+    #[test]
+    fn maps_index_mismatch_to_out_of_date() {
+        // `git apply --cached --reverse` says this when the index moved on.
+        let err = map_stderr("error: src/a.rs: does not exist in index");
+        assert!(
+            matches!(err.code, ErrCode::OutOfDate),
+            "must not be mistaken for a missing branch"
+        );
+    }
+
+    #[test]
+    fn maps_unknown_pathspec_to_not_found() {
+        let err = map_stderr("error: pathspec 'gone.txt' did not match any file(s) known to git");
+        assert!(matches!(err.code, ErrCode::NotFound));
     }
 }

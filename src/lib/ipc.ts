@@ -231,6 +231,132 @@ export function historyPage(
   return invoke<CommitPage>("history_page", { path, offset, limit });
 }
 
+/** Kind of change on one side (index or working tree) of a file. */
+export type ChangeKind =
+  | "added"
+  | "modified"
+  | "deleted"
+  | "renamed"
+  | "typeChanged"
+  | "untracked"
+  | "conflicted";
+
+/**
+ * One row of the changes list.
+ * A file can be changed on both sides at once (staged edit plus a further
+ * unstaged edit), which is why the two sides are reported separately.
+ */
+export interface FileStatus {
+  /** Repository-relative path, forward slashes */
+  path: string;
+  /** Previous path of a staged rename */
+  origPath?: string;
+  /** Change between HEAD and the index */
+  indexKind?: ChangeKind;
+  /** Change between the index and the working tree */
+  worktreeKind?: ChangeKind;
+  isConflicted: boolean;
+}
+
+/** Working tree snapshot driving the changes panel. */
+export interface WorktreeStatus {
+  headBranch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  isEmpty: boolean;
+  files: FileStatus[];
+  staged: number;
+  unstaged: number;
+  untracked: number;
+  conflicted: number;
+}
+
+export type DiffLineKind = "context" | "added" | "removed";
+
+/** One rendered diff line; the missing side of an added/removed line has no number. */
+export interface DiffLine {
+  kind: DiffLineKind;
+  oldNo?: number;
+  newNo?: number;
+  text: string;
+}
+
+/** One `@@` block. `index` is what `stageHunk` expects back. */
+export interface DiffHunk {
+  index: number;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  heading: string;
+  lines: DiffLine[];
+}
+
+/** Structured diff of one file. */
+export interface FileDiff {
+  path: string;
+  /** True when the diff compares HEAD with the index */
+  staged: boolean;
+  binary: boolean;
+  /** Too large to render: only the counters are meaningful */
+  truncated: boolean;
+  isUntracked: boolean;
+  /** Whether hunk-level staging is allowed (whole-file cases are not) */
+  hunkStageable: boolean;
+  additions: number;
+  deletions: number;
+  hunks: DiffHunk[];
+}
+
+/** File-level working tree status. */
+export function statusRead(path: string): Promise<WorktreeStatus> {
+  return invoke<WorktreeStatus>("status_read", { path });
+}
+
+/** Structured diff of one file; `staged` selects HEAD..index or index..worktree. */
+export function diffFile(
+  path: string,
+  file: string,
+  staged: boolean,
+): Promise<FileDiff> {
+  return invoke<FileDiff>("diff_file", { path, file, staged });
+}
+
+/** Stages whole files. */
+export function stagePaths(
+  path: string,
+  files: string[],
+): Promise<WorktreeStatus> {
+  return invoke<WorktreeStatus>("stage_paths", { path, files });
+}
+
+/** Unstages whole files. */
+export function unstagePaths(
+  path: string,
+  files: string[],
+): Promise<WorktreeStatus> {
+  return invoke<WorktreeStatus>("unstage_paths", { path, files });
+}
+
+/** Stages one hunk of the working tree diff. */
+export function stageHunk(
+  path: string,
+  file: string,
+  hunkIndex: number,
+): Promise<WorktreeStatus> {
+  return invoke<WorktreeStatus>("stage_hunk", { path, file, hunkIndex });
+}
+
+/** Unstages one hunk of the staged diff. */
+export function unstageHunk(
+  path: string,
+  file: string,
+  hunkIndex: number,
+): Promise<WorktreeStatus> {
+  return invoke<WorktreeStatus>("unstage_hunk", { path, file, hunkIndex });
+}
+
 /**
  * Opens the system folder picker.
  * A user cancel resolves to null (not an error), so callers must distinguish

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "GitFrost IPC 契约层：DTO 与错误信封（字段一律 camelCase）"
+description = "GitFrost IPC contract: DTOs and the error envelope (all fields camelCase)"
 
 [dependencies]
 serde = { workspace = true }

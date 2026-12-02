@@ -566,7 +566,7 @@ code {
   user-select: text;
 }
 
-/* ---------- Workspace: branch sidebar + content ---------- */
+/* ---------- Workspace: branch sidebar + content + changes ---------- */
 
 .shell-repo {
   padding-bottom: 20px;
@@ -577,7 +577,7 @@ code {
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template-columns: 268px minmax(0, 1fr);
+  grid-template-columns: 268px minmax(0, 1fr) 320px;
   gap: 18px;
   flex: 1;
   min-height: 0;
@@ -1235,4 +1235,392 @@ code {
   text-align: right;
   font-variant-numeric: tabular-nums;
   color: var(--text-faint);
+}
+
+/* ---------- Changes column (right) ---------- */
+
+.changes {
+  padding-bottom: 6px;
+}
+
+/* Count badge and refresh button sit together on the right */
+.changes-head-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.changes-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  padding-right: 2px;
+  overflow-y: auto;
+}
+
+.change-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 6px 6px;
+  font-size: 10.5px;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+/* Section-wide action ("stage all"), deliberately quiet until hovered */
+.link-btn {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--frost);
+  font-family: inherit;
+  font-size: 10.5px;
+  letter-spacing: 0.3px;
+  cursor: pointer;
+  opacity: 0.7;
+  transition: opacity 120ms ease;
+}
+
+.link-btn:hover:not(:disabled) {
+  opacity: 1;
+  text-decoration: underline;
+}
+
+.link-btn:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+
+.change-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.change-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 20px;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.change-row:hover {
+  background: rgba(125, 211, 252, 0.08);
+}
+
+.change-row.is-selected {
+  background: rgba(125, 211, 252, 0.16);
+}
+
+.change-row:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: -1px;
+}
+
+/* Status badge, coloured per kind so the list scans without reading letters */
+.change-kind {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(125, 211, 252, 0.12);
+  color: var(--frost);
+}
+
+.change-kind.kind-modified {
+  background: rgba(251, 191, 36, 0.14);
+  color: var(--warn);
+}
+
+.change-kind.kind-deleted,
+.change-kind.kind-conflicted {
+  background: rgba(248, 113, 113, 0.16);
+  color: var(--danger);
+}
+
+.change-kind.kind-untracked {
+  background: rgba(74, 222, 128, 0.14);
+  color: var(--ok);
+}
+
+.change-kind.kind-renamed,
+.change-kind.kind-typeChanged {
+  background: rgba(129, 140, 248, 0.16);
+  color: #a5b4fc;
+}
+
+/* The directory shrinks first, so the file name stays readable */
+.change-path {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.change-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.change-name {
+  flex: 0 0 auto;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.change-action {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 120ms ease,
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.change-row:hover .change-action,
+.change-row:focus-within .change-action {
+  opacity: 1;
+}
+
+.change-action:hover:not(:disabled) {
+  background: rgba(125, 211, 252, 0.18);
+  color: var(--frost);
+}
+
+.change-action:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+
+/* ---------- Diff panel ---------- */
+
+.diff-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: 64vh;
+  min-height: 0;
+  padding-bottom: 8px;
+}
+
+.diff-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(125, 211, 252, 0.1);
+}
+
+.btn-sm {
+  margin-left: 0;
+  align-self: center;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.diff-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.diff-file {
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.diff-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.diff-tag {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-dim);
+}
+
+.diff-tag.is-staged {
+  border-color: rgba(74, 222, 128, 0.4);
+  color: var(--ok);
+}
+
+.diff-stat {
+  display: flex;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.diff-stat .plus {
+  color: var(--ok);
+}
+
+.diff-stat .minus {
+  color: var(--danger);
+}
+
+.diff-body {
+  min-height: 0;
+  margin-top: 8px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+  transition: opacity 120ms ease;
+}
+
+.diff-body.is-loading {
+  opacity: 0.55;
+}
+
+.diff-empty {
+  margin: 14px 4px;
+  color: var(--text-faint);
+  font-family: inherit;
+  font-size: 12.5px;
+}
+
+.diff-hunk {
+  width: max-content;
+  min-width: 100%;
+  margin-bottom: 10px;
+  border: 1px solid rgba(125, 211, 252, 0.08);
+  border-radius: 8px;
+  overflow: hidden;
+  /* Long files render many rows; skipping off-screen ones keeps scrolling
+     smooth without a virtual list. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 160px;
+}
+
+.diff-hunk-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  background: rgba(125, 211, 252, 0.07);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.diff-range {
+  color: var(--frost);
+}
+
+.diff-heading {
+  max-width: 56ch;
+  overflow: hidden;
+  color: var(--text-faint);
+  text-overflow: ellipsis;
+}
+
+.hunk-action {
+  margin-left: auto;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(6, 10, 15, 0.5);
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+
+.diff-hunk-head:hover .hunk-action,
+.hunk-action:focus-visible {
+  opacity: 1;
+}
+
+.hunk-action:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--frost);
+}
+
+.hunk-action:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.diff-line {
+  display: grid;
+  grid-template-columns: 44px 44px 16px auto;
+}
+
+.diff-no {
+  padding-right: 8px;
+  color: var(--text-faint);
+  text-align: right;
+  user-select: none;
+}
+
+.diff-mark {
+  color: var(--text-faint);
+  user-select: none;
+}
+
+.diff-text {
+  padding-right: 14px;
+  color: var(--text-dim);
+  white-space: pre;
+  user-select: text;
+}
+
+.diff-line.added {
+  background: rgba(74, 222, 128, 0.09);
+}
+
+.diff-line.added .diff-mark,
+.diff-line.added .diff-text {
+  color: #a7f3c0;
+}
+
+.diff-line.removed {
+  background: rgba(248, 113, 113, 0.09);
+}
+
+.diff-line.removed .diff-mark,
+.diff-line.removed .diff-text {
+  color: #fca5a5;
 }
