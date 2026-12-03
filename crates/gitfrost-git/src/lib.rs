@@ -14,8 +14,8 @@
 //!
 //! Current state: git version probing, repository open (read-only snapshot),
 //! branch listing and branch operations, paged commit history with graph
-//! geometry, working tree status, single-file diffs, staging, commits, and
-//! fetch / pull / push with streamed progress.
+//! geometry, working tree status, single-file diffs, staging, commits,
+//! fetch / pull / push with streamed progress, cloning, stashes and tags.
 
 use std::fmt;
 use std::path::Path;
@@ -25,22 +25,28 @@ use gitfrost_ipc::{ErrCode, IpcError, IpcResult, RemoteInfo, RepoInfo, RepoStatu
 
 mod branch;
 mod cli;
+mod clone;
 mod commit;
 mod diff;
 mod history;
+mod stash;
 mod status;
 mod sync;
+mod tag;
 
 #[cfg(test)]
 mod testutil;
 
 pub use branch::{create_branch, delete_branch, list_branches, rename_branch, switch_branch};
 pub use cli::{configured_git, detect_git, git_candidates, set_configured_git};
+pub use clone::clone_repo;
 pub use commit::{commit, last_commit_message};
 pub use diff::{file_diff, stage_hunk, stage_paths, unstage_hunk, unstage_paths};
 pub use history::history_page;
+pub use stash::{stash_apply, stash_drop, stash_list, stash_push};
 pub use status::read_status;
 pub use sync::{fetch, pull, push};
+pub use tag::{tag_create, tag_delete, tag_list, tag_push};
 
 /// Minimum usable git version: below this, write operations are disabled while
 /// read-only features keep working (see risk R9).

@@ -5,12 +5,15 @@ import BranchDialog, {
 } from "./components/BranchDialog";
 import BranchSidebar from "./components/BranchSidebar";
 import ChangesPanel from "./components/ChangesPanel";
+import CloneDialog from "./components/CloneDialog";
 import CommitBox from "./components/CommitBox";
 import CommitGraph from "./components/CommitGraph";
 import DiffPanel from "./components/DiffPanel";
 import LocaleSwitch from "./components/LocaleSwitch";
 import SettingsDialog from "./components/SettingsDialog";
+import StashPanel from "./components/StashPanel";
 import SyncBar from "./components/SyncBar";
+import TagPanel from "./components/TagPanel";
 import { t, useLocale, type MessageKey } from "./i18n";
 import { localizeError } from "./lib/errors";
 import { formatRelative } from "./lib/time";
@@ -30,8 +33,10 @@ import {
   remotePush,
   stageHunk,
   stagePaths,
+  stashList,
   statusRead,
   syncCancel,
+  tagList,
   toIpcError,
   unstageHunk,
   unstagePaths,
@@ -41,8 +46,10 @@ import {
   type GitEnv,
   type IpcError,
   type RepoInfo,
+  type StashList,
   type SyncKind,
   type SyncReport,
+  type TagList,
   type WorktreeStatus,
 } from "./lib/ipc";
 
@@ -140,6 +147,10 @@ export default function App() {
   // Bumped after a commit or a sync so the history graph refetches.
   const [graphToken, setGraphToken] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [cloneOpen, setCloneOpen] = useState(false);
+  // Stashes and tags: secondary panels, loaded alongside the branches.
+  const [stashes, setStashes] = useState<StashList | null>(null);
+  const [tags, setTags] = useState<TagList | null>(null);
   // Remote sync: which operation runs, the latest streamed line, and the report
   // of the previous run (kept until the next one starts).
   const [runningKind, setRunningKind] = useState<SyncKind | null>(null);
@@ -209,6 +220,21 @@ export default function App() {
     }
   }, []);
 
+  /**
+   * Loads stashes and tags.
+   *
+   * Settled rather than awaited one by one: a repository with a broken stash ref
+   * should still show its tags, and neither panel is worth failing the open for.
+   */
+  const loadExtras = useCallback(async (path: string) => {
+    const [stashResult, tagResult] = await Promise.allSettled([
+      stashList(path),
+      tagList(path),
+    ]);
+    setStashes(stashResult.status === "fulfilled" ? stashResult.value : null);
+    setTags(tagResult.status === "fulfilled" ? tagResult.value : null);
+  }, []);
+
   const openPath = useCallback(async (path: string) => {
     setBusy(true);
     setOpenError(null);
@@ -219,6 +245,7 @@ export default function App() {
       setBranches(list);
       setSelection(null);
       await loadWorktree(info.path);
+      await loadExtras(info.path);
 
       const entry: RecentEntry = {
         path: info.path,
@@ -247,7 +274,7 @@ export default function App() {
     } finally {
       setBusy(false);
     }
-  }, [loadWorktree]);
+  }, [loadWorktree, loadExtras]);
 
   const pickAndOpen = useCallback(async () => {
     try {
@@ -483,12 +510,39 @@ export default function App() {
       setRepo(await openRepo(path));
       setBranches(await branchList(path));
       await loadWorktree(path);
+      await loadExtras(path);
       // The open diff describes content that just moved or disappeared.
       setSelection(null);
       setGraphToken((token) => token + 1);
       setDiffToken((token) => token + 1);
     },
-    [loadWorktree],
+    [loadWorktree, loadExtras],
+  );
+
+  /**
+   * Toast channel for the sidebar panels.
+   *
+   * Stash and tag panels report outcomes through this instead of owning a notice
+   * area each: one place to render, and a visible toast survives the panel being
+   * collapsed.
+   */
+  const handlePanelMessage = useCallback(
+    (
+      kind: "ok" | "error",
+      messageKey: MessageKey,
+      options?: {
+        error?: IpcError;
+        params?: Record<string, string | number>;
+      },
+    ) => {
+      setToast({
+        kind,
+        messageKey,
+        params: options?.params,
+        error: options?.error,
+      });
+    },
+    [],
   );
 
   const handleCommitted = useCallback(
@@ -720,14 +774,24 @@ export default function App() {
             {t("welcome.ledePrefix")} <code>.git</code>
             {t("welcome.ledeSuffix")}
           </p>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={pickAndOpen}
-            disabled={busy || !inTauri}
-          >
-            {busy ? t("welcome.opening") : t("welcome.open")}
-          </button>
+          <div className="welcome-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={pickAndOpen}
+              disabled={busy || !inTauri}
+            >
+              {busy ? t("welcome.opening") : t("welcome.open")}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setCloneOpen(true)}
+              disabled={busy || !inTauri}
+            >
+              {t("welcome.clone")}
+            </button>
+          </div>
 
           {recent.length > 0 && (
             <div className="recent">
@@ -761,7 +825,26 @@ export default function App() {
             onSwitch={handleSwitch}
             onRename={(name) => openDialog("rename", name)}
             onDelete={(name) => openDialog("delete", name)}
-          />
+          >
+            <StashPanel
+              repoPath={repo.path}
+              stashes={stashes}
+              busy={busy}
+              canWrite={writable}
+              onChanged={setStashes}
+              onWorktreeChanged={() => void afterHistoryChange(repo.path)}
+              onMessage={handlePanelMessage}
+            />
+            <TagPanel
+              repoPath={repo.path}
+              tags={tags}
+              remotes={repo.remotes.map((remote) => remote.name)}
+              busy={busy}
+              canWrite={writable}
+              onChanged={setTags}
+              onMessage={handlePanelMessage}
+            />
+          </BranchSidebar>
 
           <div className="content">
             {selection ? (
@@ -942,6 +1025,20 @@ export default function App() {
             }
           }}
           onSubmit={submitDialog}
+        />
+      )}
+
+      {cloneOpen && (
+        <CloneDialog
+          onClose={() => setCloneOpen(false)}
+          onCloned={(report) => {
+            setToast({
+              kind: "ok",
+              messageKey: "toast.cloned",
+              params: { name: report.path },
+            });
+            void openPath(report.path);
+          }}
         />
       )}
 

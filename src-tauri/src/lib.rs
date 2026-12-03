@@ -17,8 +17,9 @@ use gitfrost_git::{
     set_configured_git, switch_branch,
 };
 use gitfrost_ipc::{
-    AppInfo, BranchList, CommitPage, CommitResult, ErrCode, FileDiff, GitCandidate, GitEnv, IpcError,
-    IpcResult, ProgressEvent, RepoInfo, Settings, SyncReport, WorktreeStatus,
+    AppInfo, BranchList, CloneReport, CommitPage, CommitResult, ErrCode, FileDiff, GitCandidate,
+    GitEnv, IpcError, IpcResult, ProgressEvent, RepoInfo, Settings, StashList, StashPushOutcome,
+    SyncReport, TagList, WorktreeStatus,
 };
 
 mod settings;
@@ -411,6 +412,110 @@ fn sync_cancel(registry: tauri::State<'_, SyncRegistry>, task_id: String) -> Ipc
     Ok(registry.cancel(&task_id))
 }
 
+/// Clones a remote repository into `dest` (P1 item one).
+///
+/// Shares the sync task registry with fetch / pull / push: a clone of a large
+/// repository takes minutes, so it needs the same streamed progress and the same
+/// "cancel actually kills the child" behaviour.
+#[tauri::command]
+async fn repo_clone(
+    app: tauri::AppHandle,
+    registry: tauri::State<'_, SyncRegistry>,
+    url: String,
+    dest: String,
+    branch: Option<String>,
+    depth: Option<u32>,
+    task_id: String,
+) -> IpcResult<CloneReport> {
+    let cancel = registry.register(&task_id);
+    let worker_flag = cancel.clone();
+    let worker_app = app.clone();
+    let worker_task = task_id.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let mut sink = ProgressSink::new(worker_app, worker_task);
+        gitfrost_git::clone_repo(
+            &url,
+            Path::new(&dest),
+            branch.as_deref(),
+            depth,
+            Some(&worker_flag),
+            |line| sink.emit(line),
+        )
+    })
+    .await
+    .map_err(join_error)?;
+
+    registry.release(&task_id);
+    result
+}
+
+/// Stash list (P1 item two).
+#[tauri::command]
+fn stash_list(path: String) -> IpcResult<StashList> {
+    gitfrost_git::stash_list(&PathBuf::from(path))
+}
+
+/// Saves the working tree into a new stash entry.
+#[tauri::command]
+fn stash_push(
+    path: String,
+    message: Option<String>,
+    include_untracked: bool,
+) -> IpcResult<StashPushOutcome> {
+    gitfrost_git::stash_push(
+        &PathBuf::from(path),
+        message.as_deref(),
+        include_untracked,
+    )
+}
+
+/// Applies `stash@{index}`; `drop = true` pops instead of keeping the entry.
+#[tauri::command]
+fn stash_apply(path: String, index: usize, drop: bool) -> IpcResult<StashList> {
+    gitfrost_git::stash_apply(&PathBuf::from(path), index, drop)
+}
+
+/// Drops `stash@{index}` without touching the working tree.
+#[tauri::command]
+fn stash_drop(path: String, index: usize) -> IpcResult<StashList> {
+    gitfrost_git::stash_drop(&PathBuf::from(path), index)
+}
+
+/// Tag list (P1 item two).
+#[tauri::command]
+fn tag_list(path: String) -> IpcResult<TagList> {
+    gitfrost_git::tag_list(&PathBuf::from(path))
+}
+
+/// Creates a tag; a message makes it annotated, no message makes it lightweight.
+#[tauri::command]
+fn tag_create(
+    path: String,
+    name: String,
+    message: Option<String>,
+    target: Option<String>,
+) -> IpcResult<TagList> {
+    gitfrost_git::tag_create(
+        &PathBuf::from(path),
+        &name,
+        message.as_deref(),
+        target.as_deref(),
+    )
+}
+
+/// Deletes a tag locally.
+#[tauri::command]
+fn tag_delete(path: String, name: String) -> IpcResult<TagList> {
+    gitfrost_git::tag_delete(&PathBuf::from(path), &name)
+}
+
+/// Pushes one tag to a remote.
+#[tauri::command]
+fn tag_push(path: String, remote: String, name: String) -> IpcResult<TagList> {
+    gitfrost_git::tag_push(&PathBuf::from(path), &remote, &name)
+}
+
 fn join_error(err: tauri::Error) -> IpcError {
     IpcError::new(ErrCode::Internal, format!("sync task failed: {err}"))
 }
@@ -451,7 +556,16 @@ pub fn run() {
             remote_fetch,
             remote_pull,
             remote_push,
-            sync_cancel
+            sync_cancel,
+            repo_clone,
+            stash_list,
+            stash_push,
+            stash_apply,
+            stash_drop,
+            tag_list,
+            tag_create,
+            tag_delete,
+            tag_push
         ])
         .run(tauri::generate_context!())
         .expect("GitFrost failed to start");

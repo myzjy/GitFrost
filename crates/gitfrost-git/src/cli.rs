@@ -465,6 +465,21 @@ fn map_failure(stderr: &str, stdout: &str) -> IpcError {
     }
 }
 
+/// Whether a failure is a clone that never got off the ground.
+///
+/// These phrases are specific to `git clone` and `git fetch` reaching a remote; the
+/// generic "does not exist" rule below would otherwise report an unreachable host
+/// as a missing branch, which sends the user looking in the wrong place.
+fn is_clone_failure(lower: &str) -> bool {
+    lower.contains("could not resolve host")
+        || lower.contains("could not read from remote repository")
+        || lower.contains("does not appear to be a git repository")
+        || lower.contains("repository not found")
+        || lower.contains("unable to access")
+        || lower.contains("empty repository was created")
+        || (lower.contains("repository") && lower.contains("does not exist"))
+}
+
 /// Maps git stderr into an error code.
 ///
 /// This is the only place in the whole write path that depends on message text —
@@ -482,7 +497,12 @@ pub fn map_stderr(stderr: &str) -> IpcError {
 
     let lower = text.to_ascii_lowercase();
 
-    let (code, hint) = if lower.contains("patch does not apply")
+    let (code, hint) = if is_clone_failure(&lower) {
+        (
+            ErrCode::CloneFailed,
+            Some("check the URL, your network connection and your credentials"),
+        )
+    } else if lower.contains("patch does not apply")
         || lower.contains("while searching for")
         || lower.contains("does not exist in index")
         || lower.contains("unrecognized input")
@@ -569,6 +589,11 @@ pub fn map_stderr(stderr: &str) -> IpcError {
         )
     } else if lower.contains("already exists") {
         (ErrCode::AlreadyExists, Some("try a different name"))
+    } else if lower.contains("not found") {
+        (
+            ErrCode::NotFound,
+            Some("check the name and refresh the list; it may have changed"),
+        )
     } else if lower.contains("not fully merged") {
         (
             ErrCode::NotMerged,
@@ -580,6 +605,15 @@ pub fn map_stderr(stderr: &str) -> IpcError {
             Some(
                 "the branch is in use by the current working tree; switch to another branch first",
             ),
+        )
+    } else if lower.contains("would be overwritten by merge")
+        || lower.contains("conflict (")
+        || lower.contains("fix conflicts")
+        || lower.contains("merge conflict")
+    {
+        (
+            ErrCode::Conflict,
+            Some("resolve the conflicted files, then continue: the stash entry is kept until it applies cleanly"),
         )
     } else if lower.contains("would be overwritten")
         || lower.contains("commit your changes or stash")
@@ -606,10 +640,12 @@ pub fn map_stderr(stderr: &str) -> IpcError {
         )
     } else if lower.contains("not a valid branch name")
         || lower.contains("is not a valid branch name")
+        || lower.contains("not a valid tag name")
+        || lower.contains("is not a valid tag name")
     {
         (
             ErrCode::InvalidName,
-            Some("branch names cannot contain spaces, `..`, `~`, `^`, `:`, `?`, `*`, `[`, `\\`"),
+            Some("names cannot contain spaces, `..`, `~`, `^`, `:`, `?`, `*`, `[`, `\\`, and cannot start with `-`"),
         )
     } else {
         (ErrCode::Internal, None)
@@ -780,5 +816,38 @@ mod tests {
             "some unrelated progress text",
         );
         assert!(matches!(err.code, ErrCode::AuthFailed));
+    }
+
+    #[test]
+    fn maps_an_unreachable_remote_to_clone_failed() {
+        let err = map_stderr("fatal: unable to access 'https://example.com/x.git/': Could not resolve host: example.com");
+        assert!(matches!(err.code, ErrCode::CloneFailed));
+        assert!(err.hint.is_some());
+
+        let err = map_stderr("fatal: repository 'D:/nope/repo.git' does not exist");
+        assert!(
+            matches!(err.code, ErrCode::CloneFailed),
+            "a missing clone source must not be reported as a missing branch"
+        );
+    }
+
+    #[test]
+    fn maps_stash_conflicts_to_conflict() {
+        let err = map_stderr(
+            "error: Your local changes to the following files would be overwritten by merge:\n\ta.txt\nCONFLICT (content): Merge conflict in a.txt",
+        );
+        assert!(matches!(err.code, ErrCode::Conflict));
+    }
+
+    #[test]
+    fn maps_a_missing_tag_to_not_found() {
+        let err = map_stderr("error: tag 'v9.9.9' not found.");
+        assert!(matches!(err.code, ErrCode::NotFound));
+    }
+
+    #[test]
+    fn maps_an_invalid_tag_name() {
+        let err = map_stderr("fatal: 'bad name' is not a valid tag name.");
+        assert!(matches!(err.code, ErrCode::InvalidName));
     }
 }

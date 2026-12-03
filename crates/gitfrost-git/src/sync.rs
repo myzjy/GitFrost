@@ -162,7 +162,10 @@ fn report(
 }
 
 /// Whether a finished run's line is worth showing.
-fn keep_line(line: &str) -> bool {
+///
+/// Shared with the clone module: both stream git's progress and both should end up
+/// with the same "what is left worth reading" rule.
+pub(crate) fn keep_line(line: &str) -> bool {
     if line.is_empty() {
         return false;
     }

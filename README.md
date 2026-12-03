@@ -2,7 +2,7 @@
 
 跨平台 Git 桌面客户端，对标 Fork。Rust 内核 + Tauri 2 + React，目标三端（Windows / macOS / Linux）。
 
-> **当前状态：P0 已完成（v0.2.0）。** 打开仓库 → 改动 → 暂存 → 提交 → 推送这条日常循环已经跑通，可以直接拿来管仓库。功能进度见 `ChangeLog.txt`。
+> **当前状态：P1 进行中（v0.2.1）。** P0 的日常循环（改动 → 暂存 → 提交 → 同步）已跑通，克隆、暂存栈与标签也已接上。功能进度见 `ChangeLog.txt`。
 
 ## 设计取向
 
@@ -31,7 +31,7 @@ GitFrost/
 ├─ package.json               # 前端脚本与依赖
 ├─ src/                       # React UI
 │  ├─ App.tsx                 # 仓库打开页（当前唯一视图）
-│  ├─ components/             # 提交图、变更列表、diff 面板、分支侧栏、分支弹窗、语言切换
+│  ├─ components/             # 提交图、变更列表、diff 面板、分支侧栏、克隆 / 暂存 / 标签、语言切换
 │  ├─ i18n/                   # 语言包（zh-CN / en-US）+ t() / useLocale()
 │  ├─ lib/ipc.ts              # invoke 封装、DTO 类型、错误归一
 │  ├─ lib/errors.ts           # 错误码 → 本地化文案
@@ -63,6 +63,9 @@ GitFrost/
 | 暂存 | 文件级 `git add -A` / `git restore --staged`；**hunk 级** `git apply --cached [--reverse]`，与 `git add -p` 同一机制 |
 | 提交 | `git commit -F -`（消息走 stdin）；**钩子、GPG 签名、LFS 全部按仓库配置生效**；支持 amend 并自动填入上一条信息 |
 | 远程同步 | fetch / pull / push，stderr 进度**流式**回传并可取消（真的 kill 子进程）；pull 只做快进，分叉时报错而不是偷偷造 merge |
+| 克隆 | 从远端复制仓库：URL + 父目录 + 目录名（从 URL 推导、可改）+ 可选分支 / 浅克隆深度；进度流式回传、可取消，**失败或取消会清掉本次创建的目录** |
+| 暂存栈 | 保存当前改动（可含未跟踪文件）、应用 / 取出 / 删除；`stash@{n}` 越界报 `stashEmpty` 而不是内部错误，冲突时条目保留 |
+| 标签 | 列表按时间倒序，区分注解 / 轻量；新建（填了注解就是注解标签）、删除、单个推送；删除只动本地，远端副本不动 |
 | 设置 | git 可执行文件可手填 / 浏览 / 从本机检测结果里挑，保存前真的跑一次 `--version` 验证 |
 | 最近打开 | 本地持久化 8 条，路径失效自动剔除 |
 | git 版本探测 | 解析 `git --version`，低于 2.30 时禁用写操作并提示升级；路径可在设置里固定 |
@@ -95,6 +98,13 @@ GitFrost/
 4. **推送先接上游。** 分支没有 upstream 时自动 `--set-upstream`；被远端拒绝映射成 `rejected`，凭据问题映射成 `authFailed`（GitFrost 不弹密码框，交给 git 的凭据助手 / SSH）。
 5. **失败原因可能打在 stdout 上。** `git commit` 的 `nothing to commit` 走 stdout，stderr 只剩 warning —— 错误映射先认 stderr，认不出再认 stdout，否则「没东西可提交」会被报成内部错误。
 6. **状态回读走 libgit2。** 提交后的 oid、分支，同步后的 upstream / ahead / behind 都重新读，不解析 git 的人类可读输出。
+
+## 克隆、暂存与标签是怎么做的
+
+1. **克隆的失败清理只碰自己创建的目录。** git 拒绝往非空目录克隆，所以一次中断的克隆会让之后每次重试都报一个与真实原因无关的错——失败或取消时删掉本次新建的目录。已存在的目录可能装着用户文件，绝不动。
+2. **stash 的身份不是名字而是位置。** `stash@{0}` 会随增删移位，所以每次操作前先确认目标存在，结束后整表重读，不做增量修补；不存在报 `stashEmpty`，因为重复点「取出」是正常操作，不是 bug。
+3. **读取用不可见分隔符。** `git stash list --format` 的字段用 ASCII 单元分隔符（`0x1f`）拼，用户的说明里出现引号、竖线或制表符也拆不错。
+4. **标签不用额外开关区分注解与轻量。** 填了注解就是 `git tag -a`，留空就是 `git tag`——和命令行一致，两个控件描述一个决定只会让人选错。推送一次只推一个 tag：`--tags` 会把本地实验一起发出去。
 
 ## 环境要求
 
@@ -146,7 +156,7 @@ npm run tauri build    # 产出可安装的桌面程序
 | 阶段 | 内容 |
 |---|---|
 | **P0 可用** | 仓库打开 ✅ · 分支侧栏 ✅ · commit 图 ✅ · diff 查看 ✅ · 暂存 ✅ · 提交 ✅ · fetch/pull/push ✅ · 设置页 ✅ |
-| **P1 对标 Fork** | merge / rebase / cherry-pick · 三方冲突解决器 · stash / tag · blame · 交互式 rebase · 多仓库 tab · GitHub / GitLab 集成 · commit-graph 加速 |
+| **P1 对标 Fork** | clone ✅ · stash ✅ · tag ✅ · merge / rebase / cherry-pick · 三方冲突解决器 · blame · 交互式 rebase · 多仓库 tab · GitHub / GitLab 集成 · commit-graph 加速 |
 | **P2 打磨** | gix 只读后端 · 图片 diff · 主题与键位 · 自动更新 · 三端安装包 |
 
 ## 版本与发布
@@ -156,7 +166,8 @@ npm run tauri build    # 产出可安装的桌面程序
 | 版本 | 含义 |
 |---|---|
 | 0.1.x | **P0 阶段内递增**（v0.1.4 = 变更列表与 diff 暂存） |
-| 0.2.0 | **P0 完成，可替代日常提交循环**（当前） |
+| 0.2.0 | P0 完成，可替代日常提交循环 |
+| 0.2.x | **P1 阶段内递增**（v0.2.1 = 克隆 · 暂存 · 标签，当前） |
 | 0.3.0 | P1 完成，功能面对标 Fork 主体 |
 | 1.0.0 | P2 完成，三端安装包齐备、可对外分发 |
 

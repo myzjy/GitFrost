@@ -24,6 +24,11 @@ pub fn temp_dir(tag: &str) -> PathBuf {
 /// The identity is set per repository on purpose: a test must not depend on the
 /// machine's global git config, and a developer with `commit.gpgsign` enabled
 /// would otherwise make every commit in the suite fail.
+///
+/// `core.autocrlf` is pinned for the same reason, and it bites differently: with
+/// the Windows default (`true`) a checked-out file comes back with CRLF, so a test
+/// that stashes and restores a file would compare against the wrong bytes depending
+/// on whose machine it runs on.
 pub fn repo_with_commit(tag: &str) -> PathBuf {
     let dir = temp_dir(tag);
     let repo = Repository::init(&dir).expect("init failed");
@@ -39,6 +44,9 @@ pub fn repo_with_commit(tag: &str) -> PathBuf {
         config
             .set_bool("commit.gpgsign", false)
             .expect("commit.gpgsign failed");
+        config
+            .set_bool("core.autocrlf", false)
+            .expect("core.autocrlf failed");
     }
 
     fs::write(dir.join("a.txt"), "hello\n").expect("failed to write file");

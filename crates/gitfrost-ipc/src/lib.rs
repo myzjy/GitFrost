@@ -59,6 +59,10 @@ pub enum ErrCode {
     DetachedHead,
     /// Another long-running task owns the repository
     Busy,
+    /// Cloning failed: unreachable host, bad URL, or a transfer that died
+    CloneFailed,
+    /// There is no stash entry to apply or drop
+    StashEmpty,
 }
 
 /// IPC error envelope, aligned with section 7.1 of the technical design.
@@ -469,6 +473,87 @@ pub struct ProgressEvent {
     /// Matches the `taskId` the caller passed to the command
     pub task_id: String,
     pub line: String,
+}
+
+/// Result of a successful clone.
+///
+/// The shell opens the returned path as the current repository; the counters
+/// exist so it does not need a second round trip just to label the window.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloneReport {
+    /// Absolute path of the new working tree
+    pub path: String,
+    /// URL that was cloned
+    pub url: String,
+    /// Branch checked out after the clone; None for an empty remote
+    pub branch: Option<String>,
+    /// Short sha of HEAD; None for an empty remote
+    pub head_short: Option<String>,
+    /// Informational stderr lines, progress filtered out
+    pub lines: Vec<String>,
+}
+
+/// One stash entry.
+///
+/// A stash lives in the ref log of `refs/stash` rather than in a list of refs,
+/// which is why `index` — not a name — is its identity.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StashEntry {
+    /// Index inside `stash@{n}`
+    pub index: usize,
+    /// Reflog subject, e.g. `WIP on main: 1a2b3c4 message`
+    pub message: String,
+    /// Full oid of the stash commit
+    pub oid: String,
+    /// Abbreviated oid
+    pub short_oid: String,
+    /// Commit time, Unix seconds
+    pub time: Option<i64>,
+}
+
+/// Stash list snapshot, newest first (git's own order).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StashList {
+    pub entries: Vec<StashEntry>,
+}
+
+/// Outcome of a stash push.
+///
+/// Saving an unchanged working tree is not an error — git exits 0 and says so —
+/// but the UI should not claim a stash was created, hence `saved`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StashPushOutcome {
+    /// False when there was nothing to save
+    pub saved: bool,
+    pub entries: Vec<StashEntry>,
+}
+
+/// One tag.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagInfo {
+    pub name: String,
+    /// Short sha of the commit the tag resolves to
+    pub target_short: String,
+    /// Annotated tags carry their own message, tagger and date
+    pub annotated: bool,
+    /// Annotation subject; None for a lightweight tag
+    pub message: Option<String>,
+    /// Tagger time for annotated tags, commit time otherwise
+    pub time: Option<i64>,
+    /// Whether the tag points at HEAD
+    pub at_head: bool,
+}
+
+/// Tag list snapshot, newest first.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagList {
+    pub tags: Vec<TagInfo>,
 }
 
 /// Persisted user settings.

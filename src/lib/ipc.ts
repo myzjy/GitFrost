@@ -37,7 +37,9 @@ export type IpcErrorCode =
   | "rejected"
   | "authFailed"
   | "detachedHead"
-  | "busy";
+  | "busy"
+  | "cloneFailed"
+  | "stashEmpty";
 
 /** Runtime info returned by the backend, used to verify the IPC link. */
 export interface AppInfo {
@@ -540,4 +542,138 @@ export function settingsWrite(settings: Settings): Promise<Settings> {
 /** Every git executable found on this machine, best first. */
 export function gitCandidates(): Promise<GitCandidate[]> {
   return invoke<GitCandidate[]>("git_candidates");
+}
+
+/** Result of a successful clone. */
+export interface CloneReport {
+  /** Absolute path of the new working tree */
+  path: string;
+  url: string;
+  /** Branch checked out after the clone; null for an empty remote */
+  branch: string | null;
+  headShort: string | null;
+  /** Informational lines only; progress percentages are filtered out */
+  lines: string[];
+}
+
+/**
+ * Clones a remote repository into `dest`.
+ * Shares the sync task registry, so progress arrives on the same event channel
+ * and `syncCancel` works on it too.
+ */
+export function repoClone(
+  url: string,
+  dest: string,
+  branch: string | null,
+  depth: number | null,
+  taskId: string,
+): Promise<CloneReport> {
+  return invoke<CloneReport>("repo_clone", {
+    url,
+    dest,
+    branch,
+    depth,
+    taskId,
+  });
+}
+
+/** One stash entry. Its identity is a position (`stash@{index}`), not a name. */
+export interface StashEntry {
+  index: number;
+  /** Reflog subject, e.g. `WIP on main: 1a2b3c4 message` */
+  message: string;
+  oid: string;
+  shortOid: string;
+  /** Commit time, Unix seconds */
+  time: number | null;
+}
+
+/** Stash list snapshot, newest first. */
+export interface StashList {
+  entries: StashEntry[];
+}
+
+/** Outcome of a stash push. */
+export interface StashPushOutcome {
+  /** False when the working tree had nothing to save */
+  saved: boolean;
+  entries: StashEntry[];
+}
+
+export function stashList(path: string): Promise<StashList> {
+  return invoke<StashList>("stash_list", { path });
+}
+
+/** Saves the working tree into a new stash entry. */
+export function stashPush(
+  path: string,
+  message: string | null,
+  includeUntracked: boolean,
+): Promise<StashPushOutcome> {
+  return invoke<StashPushOutcome>("stash_push", {
+    path,
+    message,
+    includeUntracked,
+  });
+}
+
+/** Applies `stash@{index}`; `drop = true` pops instead of keeping the entry. */
+export function stashApply(
+  path: string,
+  index: number,
+  drop: boolean,
+): Promise<StashList> {
+  return invoke<StashList>("stash_apply", { path, index, drop });
+}
+
+/** Drops `stash@{index}` without touching the working tree. */
+export function stashDrop(path: string, index: number): Promise<StashList> {
+  return invoke<StashList>("stash_drop", { path, index });
+}
+
+/** One tag. */
+export interface TagInfo {
+  name: string;
+  /** Short sha of the commit the tag resolves to */
+  targetShort: string;
+  /** Annotated tags carry their own message, tagger and date */
+  annotated: boolean;
+  /** Annotation subject; null for a lightweight tag */
+  message: string | null;
+  /** Tagger time for annotated tags, commit time otherwise */
+  time: number | null;
+  /** Whether the tag points at HEAD */
+  atHead: boolean;
+}
+
+/** Tag list snapshot, newest first. */
+export interface TagList {
+  tags: TagInfo[];
+}
+
+export function tagList(path: string): Promise<TagList> {
+  return invoke<TagList>("tag_list", { path });
+}
+
+/** Creates a tag; a message makes it annotated, no message makes it lightweight. */
+export function tagCreate(
+  path: string,
+  name: string,
+  message: string | null,
+  target: string | null,
+): Promise<TagList> {
+  return invoke<TagList>("tag_create", { path, name, message, target });
+}
+
+export function tagDelete(path: string, name: string): Promise<TagList> {
+  return invoke<TagList>("tag_delete", { path, name });
+}
+
+/** Pushes one tag to a remote; other tags are left alone. */
+export function tagPush(
+  path: string,
+  remote: string,
+  name: string,
+): Promise<TagList> {
+  return invoke<TagList>("tag_push", { path, remote, name });
 }

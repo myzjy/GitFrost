@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import { t, useLocale } from "../i18n";
 import type { BranchList, GitEnv } from "../lib/ipc";
 
@@ -9,6 +11,8 @@ interface Props {
   onSwitch: (name: string) => void;
   onRename: (name: string) => void;
   onDelete: (name: string) => void;
+  /** Extra sections (stashes, tags) rendered below the branch list */
+  children?: ReactNode;
 }
 
 function BranchGlyph({ head }: { head: boolean }) {
@@ -93,6 +97,7 @@ export default function BranchSidebar({
   onSwitch,
   onRename,
   onDelete,
+  children,
 }: Props) {
   // Subscribe to locale changes so titles and aria-labels re-render.
   useLocale();
@@ -126,12 +131,13 @@ export default function BranchSidebar({
         </button>
       </div>
 
-      {list.length === 0 ? (
-        <p className="sidebar-empty">
-          {branches ? t("branch.empty") : t("branch.loading")}
-        </p>
-      ) : (
-        <ul className="branch-list">
+      <div className="sidebar-scroll">
+        {list.length === 0 ? (
+          <p className="sidebar-empty">
+            {branches ? t("branch.empty") : t("branch.loading")}
+          </p>
+        ) : (
+          <ul className="branch-list">
           {list.map((branch) => {
             const isHead = branch.isHead;
             const meta = branch.upstream
@@ -197,7 +203,10 @@ export default function BranchSidebar({
             );
           })}
         </ul>
-      )}
+        )}
+
+        {children}
+      </div>
 
       <div className="sidebar-foot">
         {gitEnv ? (
