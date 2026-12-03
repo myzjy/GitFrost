@@ -41,7 +41,8 @@ export type IpcErrorCode =
   | "cloneFailed"
   | "stashEmpty"
   | "operationInProgress"
-  | "nothingInProgress";
+  | "nothingInProgress"
+  | "nothingToRebase";
 
 /** Runtime info returned by the backend, used to verify the IPC link. */
 export interface AppInfo {
@@ -633,6 +634,45 @@ export function stashDrop(path: string, index: number): Promise<StashList> {
   return invoke<StashList>("stash_drop", { path, index });
 }
 
+/** A contiguous run of lines owned by one commit. */
+export interface BlameHunk {
+  /** 1-based line number of the first line */
+  startLine: number;
+  oid: string;
+  shortOid: string;
+  author: string;
+  /** Author time, Unix seconds */
+  time: number;
+  summary: string;
+  lines: string[];
+}
+
+/** Result of blaming one file at one revision. */
+export interface BlameReport {
+  /** Repository-relative path, forward slashes */
+  path: string;
+  /** Revision as it was requested (`HEAD` when omitted) */
+  rev: string;
+  revShort: string;
+  /** Binary or oversized: there are no lines to attribute */
+  binary: boolean;
+  /** Lines were cut off at the payload limit */
+  truncated: boolean;
+  totalLines: number;
+  /** Distinct commits owning at least one returned line */
+  commitCount: number;
+  hunks: BlameHunk[];
+}
+
+/** Blames one file; `rev` defaults to HEAD and is read from that commit's tree. */
+export function blameFile(
+  path: string,
+  file: string,
+  rev: string | null,
+): Promise<BlameReport> {
+  return invoke<BlameReport>("file_blame", { path, file, rev });
+}
+
 /** One tag. */
 export interface TagInfo {
   name: string;
@@ -737,6 +777,66 @@ export interface OperationOutcome {
   conflicted: boolean;
   lines: string[];
   operation: OperationState;
+}
+
+/** What to do with one commit in an interactive rebase. */
+export type RebaseAction = "pick" | "reword" | "squash" | "fixup" | "drop";
+
+/**
+ * One commit as the user arranged it.
+ * `message` is only read for `reword`; every other action ignores it.
+ */
+export interface RebaseStep {
+  oid: string;
+  action: RebaseAction;
+  message?: string | null;
+}
+
+/** One commit in the plan, oldest first. */
+export interface RebaseCommit {
+  oid: string;
+  shortOid: string;
+  summary: string;
+  /** Full message, prefilled when the row is switched to reword */
+  message: string;
+  author: string;
+  /** Author time, Unix seconds */
+  time: number;
+}
+
+/** The commits an interactive rebase would replay, oldest first. */
+export interface RebasePlan {
+  /** Target the branch is replayed onto, as it was requested */
+  upstream: string;
+  upstreamShort: string;
+  /** Branch being rewritten; null for a detached HEAD */
+  branch: string | null;
+  commits: RebaseCommit[];
+}
+
+/** Lists what an interactive rebase onto `upstream` would replay. */
+export function rebasePlan(
+  path: string,
+  upstream: string,
+): Promise<RebasePlan> {
+  return invoke<RebasePlan>("rebase_plan", { path, upstream });
+}
+
+/**
+ * Replays the branch following `steps`.
+ * The list must cover the whole range: a missing commit is treated as a stale
+ * plan and refused, so the dialog always sends every row.
+ */
+export function rebaseInteractive(
+  path: string,
+  upstream: string,
+  steps: RebaseStep[],
+): Promise<OperationOutcome> {
+  return invoke<OperationOutcome>("rebase_interactive", {
+    path,
+    upstream,
+    steps,
+  });
 }
 
 /** What to do with one conflicted file. */

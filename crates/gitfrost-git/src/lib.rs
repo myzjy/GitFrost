@@ -16,7 +16,9 @@
 //! branch listing and branch operations, paged commit history with graph
 //! geometry, working tree status, single-file diffs, staging, commits,
 //! fetch / pull / push with streamed progress, cloning, stashes, tags,
-//! merge / rebase / cherry-pick with conflict detection and resolution.
+//! merge / rebase / cherry-pick with conflict detection and resolution,
+//! per-line blame, and interactive rebase through a self-re-entering editor
+//! helper.
 
 use std::fmt;
 use std::path::Path;
@@ -24,13 +26,16 @@ use std::path::Path;
 use git2::{BranchType, Oid, Repository, Status, StatusOptions};
 use gitfrost_ipc::{ErrCode, IpcError, IpcResult, RemoteInfo, RepoInfo, RepoStatusStat};
 
+mod blame;
 mod branch;
 mod cli;
 mod clone;
 mod commit;
 mod conflict;
 mod diff;
+pub mod editor;
 mod history;
+mod interactive;
 mod merge;
 mod operation;
 mod stash;
@@ -41,6 +46,7 @@ mod tag;
 #[cfg(test)]
 mod testutil;
 
+pub use blame::blame_file;
 pub use branch::{create_branch, delete_branch, list_branches, rename_branch, switch_branch};
 pub use cli::{configured_git, detect_git, git_candidates, set_configured_git};
 pub use clone::clone_repo;
@@ -48,6 +54,7 @@ pub use commit::{commit, last_commit_message};
 pub use conflict::{conflict_sides, resolve_conflict};
 pub use diff::{file_diff, stage_hunk, stage_paths, unstage_hunk, unstage_paths};
 pub use history::history_page;
+pub use interactive::{rebase_interactive, rebase_plan};
 pub use merge::{
     cherry_pick, merge_start, operation_abort, operation_continue, operation_skip, rebase_start,
 };

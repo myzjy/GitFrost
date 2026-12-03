@@ -134,7 +134,7 @@ pub fn operation_abort(path: &Path) -> IpcResult<OperationOutcome> {
 }
 
 /// Checks the repository can start an operation and returns its working tree.
-fn prepare(path: &Path) -> IpcResult<PathBuf> {
+pub(crate) fn prepare(path: &Path) -> IpcResult<PathBuf> {
     let repo = crate::discover(path)?;
 
     if repo.is_bare() {
@@ -178,7 +178,7 @@ fn current(path: &Path) -> IpcResult<(PathBuf, RepoOperationKind, OperationState
 ///
 /// A branch literally named `--upload-pack=...` cannot exist, but a value coming
 /// from IPC is untrusted and git would happily treat it as a flag.
-fn sanitize_revision(value: &str) -> IpcResult<String> {
+pub(crate) fn sanitize_revision(value: &str) -> IpcResult<String> {
     let trimmed = value.trim();
 
     if trimmed.is_empty() {
@@ -203,7 +203,7 @@ fn sanitize_revision(value: &str) -> IpcResult<String> {
 /// still alive, and the index actually holds unmerged entries. Any two of them
 /// alone misclassify something — a failed merge can be a dirty tree, and a
 /// running rebase between two commits has no conflicts yet.
-fn finish(root: &Path, run: GitRun) -> IpcResult<OperationOutcome> {
+pub(crate) fn finish(root: &Path, run: GitRun) -> IpcResult<OperationOutcome> {
     let repo = crate::discover(root)?;
     let state = operation::state_of(&repo);
 

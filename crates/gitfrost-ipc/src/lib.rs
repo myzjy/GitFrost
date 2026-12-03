@@ -68,6 +68,8 @@ pub enum ErrCode {
     OperationInProgress,
     /// There is nothing to act on: a finished rebase, an empty cherry-pick queue
     NothingInProgress,
+    /// The revision range is empty, so a rebase would replay nothing
+    NothingToRebase,
 }
 
 /// IPC error envelope, aligned with section 7.1 of the technical design.
@@ -559,6 +561,105 @@ pub struct TagInfo {
 #[serde(rename_all = "camelCase")]
 pub struct TagList {
     pub tags: Vec<TagInfo>,
+}
+
+/// A contiguous run of lines that one commit owns.
+///
+/// Hunks rather than per-line rows: the author and the subject are identical for
+/// every line of a run, and repeating them a thousand times is what turns a
+/// 5000-line file into a megabyte of IPC payload.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlameHunk {
+    /// 1-based line number of the first line in the blamed revision
+    pub start_line: u32,
+    /// Commit the lines are attributed to
+    pub oid: String,
+    pub short_oid: String,
+    pub author: String,
+    /// Author time, Unix seconds
+    pub time: i64,
+    /// Subject of the blaming commit
+    pub summary: String,
+    /// Line text, in order
+    pub lines: Vec<String>,
+}
+
+/// Result of blaming one file at one revision.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlameReport {
+    /// Repository-relative path, forward slashes
+    pub path: String,
+    /// Revision as the caller named it (`HEAD` when it was omitted)
+    pub rev: String,
+    /// Abbreviated oid of the commit that was blamed
+    pub rev_short: String,
+    /// The file is binary or too large to decode, so there are no lines
+    pub binary: bool,
+    /// Lines were cut off at the payload limit
+    pub truncated: bool,
+    /// Line count of the whole file, even when the payload was cut
+    pub total_lines: usize,
+    /// Distinct commits owning at least one returned line
+    pub commit_count: usize,
+    pub hunks: Vec<BlameHunk>,
+}
+
+/// What to do with one commit in an interactive rebase.
+///
+/// `Squash` folds a commit into the previous one and keeps both messages;
+/// `Fixup` folds it in and discards its message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RebaseAction {
+    Pick,
+    Reword,
+    Squash,
+    Fixup,
+    Drop,
+}
+
+/// One commit as the user arranged it in the rebase dialog.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RebaseStep {
+    /// Full hex oid of the commit being replayed
+    pub oid: String,
+    pub action: RebaseAction,
+    /// New message for `Reword`; ignored for every other action
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// One commit in the plan, oldest first.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RebaseCommit {
+    pub oid: String,
+    pub short_oid: String,
+    /// First line of the message
+    pub summary: String,
+    /// Full message, prefilled when the row is switched to reword
+    pub message: String,
+    pub author: String,
+    /// Author time, Unix seconds
+    pub time: i64,
+}
+
+/// The commits an interactive rebase would replay, oldest first.
+///
+/// Oldest first is git's own todo order and the only order in which squash and
+/// fixup mean anything, so the dialog never has to reverse it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RebasePlan {
+    /// Target the branch is replayed onto, as the caller named it
+    pub upstream: String,
+    pub upstream_short: String,
+    /// Branch being rewritten; None for a detached HEAD
+    pub branch: Option<String>,
+    pub commits: Vec<RebaseCommit>,
 }
 
 /// A multi-step operation that can be left half-finished.

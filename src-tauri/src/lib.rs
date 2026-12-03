@@ -17,10 +17,10 @@ use gitfrost_git::{
     set_configured_git, switch_branch,
 };
 use gitfrost_ipc::{
-    AppInfo, BranchList, CloneReport, CommitPage, CommitResult, ConflictResolution, ConflictSides,
-    ErrCode, FileDiff, GitCandidate, GitEnv, IpcError, IpcResult, OperationOutcome, OperationState,
-    ProgressEvent, RepoInfo, Settings, StashList, StashPushOutcome, SyncReport, TagList,
-    WorktreeStatus,
+    AppInfo, BlameReport, BranchList, CloneReport, CommitPage, CommitResult, ConflictResolution,
+    ConflictSides, ErrCode, FileDiff, GitCandidate, GitEnv, IpcError, IpcResult, OperationOutcome,
+    OperationState, ProgressEvent, RebasePlan, RebaseStep, RepoInfo, Settings, StashList,
+    StashPushOutcome, SyncReport, TagList, WorktreeStatus,
 };
 
 mod settings;
@@ -535,6 +535,23 @@ fn rebase_start(path: String, upstream: String) -> IpcResult<OperationOutcome> {
     gitfrost_git::rebase_start(&PathBuf::from(path), &upstream)
 }
 
+/// Lists the commits an interactive rebase onto `upstream` would replay, oldest
+/// first, together with the full messages the reword editor needs.
+#[tauri::command]
+fn rebase_plan(path: String, upstream: String) -> IpcResult<RebasePlan> {
+    gitfrost_git::rebase_plan(&PathBuf::from(path), &upstream)
+}
+
+/// Replays the current branch following an arranged list of commits.
+#[tauri::command]
+fn rebase_interactive(
+    path: String,
+    upstream: String,
+    steps: Vec<RebaseStep>,
+) -> IpcResult<OperationOutcome> {
+    gitfrost_git::rebase_interactive(&PathBuf::from(path), &upstream, &steps)
+}
+
 /// Cherry-picks commits onto the current branch, oldest first.
 #[tauri::command]
 fn cherry_pick(path: String, commits: Vec<String>) -> IpcResult<OperationOutcome> {
@@ -557,6 +574,15 @@ fn operation_skip(path: String) -> IpcResult<OperationOutcome> {
 #[tauri::command]
 fn operation_abort(path: String) -> IpcResult<OperationOutcome> {
     gitfrost_git::operation_abort(&PathBuf::from(path))
+}
+
+/// Blames one file line by line (P1 item three: blame).
+///
+/// `rev` defaults to HEAD. The blamed copy is read from that commit's tree, so the
+/// numbers line up with the attribution even when the working tree has edits.
+#[tauri::command]
+fn file_blame(path: String, file: String, rev: Option<String>) -> IpcResult<BlameReport> {
+    gitfrost_git::blame_file(&PathBuf::from(path), &file, rev.as_deref())
 }
 
 /// The three versions of one conflicted file.
@@ -628,10 +654,13 @@ pub fn run() {
             operation_read,
             merge_start,
             rebase_start,
+            rebase_plan,
+            rebase_interactive,
             cherry_pick,
             operation_continue,
             operation_skip,
             operation_abort,
+            file_blame,
             conflict_sides,
             conflict_resolve
         ])

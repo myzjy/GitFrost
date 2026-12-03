@@ -296,7 +296,7 @@ fn is_untracked(repo: &git2::Repository, file: &str) -> bool {
 }
 
 /// Rejects anything that is not a plain repository-relative path.
-fn safe_rel_path(file: &str) -> IpcResult<&str> {
+pub(crate) fn safe_rel_path(file: &str) -> IpcResult<&str> {
     let trimmed = file.trim();
     if trimmed.is_empty() {
         return Err(IpcError::new(ErrCode::NotFound, "empty file path"));

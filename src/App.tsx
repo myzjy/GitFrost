@@ -3,6 +3,7 @@ import BranchDialog, {
   type BranchDialogMode,
   type BranchDialogResult,
 } from "./components/BranchDialog";
+import BlamePanel from "./components/BlamePanel";
 import BranchSidebar from "./components/BranchSidebar";
 import ChangesPanel from "./components/ChangesPanel";
 import CloneDialog from "./components/CloneDialog";
@@ -12,6 +13,7 @@ import ConflictPanel from "./components/ConflictPanel";
 import DiffPanel from "./components/DiffPanel";
 import LocaleSwitch from "./components/LocaleSwitch";
 import OperationBanner from "./components/OperationBanner";
+import RebaseDialog from "./components/RebaseDialog";
 import SettingsDialog from "./components/SettingsDialog";
 import StashPanel from "./components/StashPanel";
 import SyncBar from "./components/SyncBar";
@@ -36,6 +38,7 @@ import {
   operationRead,
   operationSkip,
   pickRepoDir,
+  rebaseInteractive,
   rebaseStart,
   remoteFetch,
   remotePull,
@@ -56,6 +59,7 @@ import {
   type IpcError,
   type OperationOutcome,
   type OperationState,
+  type RebaseStep,
   type RepoInfo,
   type StashList,
   type SyncKind,
@@ -153,6 +157,9 @@ export default function App() {
     path: string;
     staged: boolean;
   } | null>(null);
+  // File open in the blame view. Blaming is a read, so it keeps its own slot
+  // instead of replacing the selection: closing blame returns to the same diff.
+  const [blame, setBlame] = useState<string | null>(null);
   // Bumped after a write so the diff panel refetches the same selection.
   const [diffToken, setDiffToken] = useState(0);
   // Bumped after a commit or a sync so the history graph refetches.
@@ -164,6 +171,13 @@ export default function App() {
   const [tags, setTags] = useState<TagList | null>(null);
   // The half-finished operation, if any: drives the banner and the guards.
   const [operation, setOperation] = useState<OperationState | null>(null);
+  // Interactive rebase: the commit the branch is replayed onto, plus the last
+  // submit failure (kept in the dialog so the arranged rows survive a retry).
+  const [rebaseFrom, setRebaseFrom] = useState<{
+    oid: string;
+    shortOid: string;
+  } | null>(null);
+  const [rebaseError, setRebaseError] = useState<IpcError | null>(null);
   // Remote sync: which operation runs, the latest streamed line, and the report
   // of the previous run (kept until the next one starts).
   const [runningKind, setRunningKind] = useState<SyncKind | null>(null);
@@ -271,6 +285,7 @@ export default function App() {
       setRepo(info);
       setBranches(list);
       setSelection(null);
+      setBlame(null);
       await loadWorktree(info.path);
       await loadExtras(info.path);
       await loadOperation(info.path);
@@ -326,6 +341,7 @@ export default function App() {
         setRepo(await openRepo(repo.path));
         await loadWorktree(repo.path);
         setSelection(null);
+        setBlame(null);
         setToast({ kind: "ok", messageKey: "toast.switched", params: { name } });
       } catch (err) {
         setToast({
@@ -371,6 +387,7 @@ export default function App() {
         setRepo(await openRepo(repo.path));
         await loadWorktree(repo.path);
         setSelection(null);
+        setBlame(null);
         setDialog(null);
         setToast({ kind: "ok", ...doneToast(dialog, result) });
       } catch (err) {
@@ -420,6 +437,9 @@ export default function App() {
 
   /** Clicking the open row again closes the diff and returns to the graph. */
   const handleSelect = useCallback((file: FileStatus, staged: boolean) => {
+    // Selecting a row is a step away from blame: the two views share the content
+    // area, and keeping blame open would hide the diff the click asked for.
+    setBlame(null);
     setSelection((prev) =>
       prev && prev.path === file.path && prev.staged === staged
         ? null
@@ -542,6 +562,7 @@ export default function App() {
       await loadOperation(path);
       // The open diff describes content that just moved or disappeared.
       setSelection(null);
+      setBlame(null);
       setGraphToken((token) => token + 1);
       setDiffToken((token) => token + 1);
     },
@@ -643,6 +664,52 @@ export default function App() {
       );
     },
     [repo, runBringIn],
+  );
+
+  const handleOpenRebase = useCallback((oid: string, shortOid: string) => {
+    setRebaseError(null);
+    setRebaseFrom({ oid, shortOid });
+  }, []);
+
+  /**
+   * Runs an arranged interactive rebase.
+   *
+   * Failures stay in the dialog instead of becoming a toast: the user has a
+   * hand-built todo list in front of them, and a rejected plan has to be fixable
+   * without rebuilding it. A conflict is not a failure — the rebase is running and
+   * the banner takes over.
+   */
+  const submitRebase = useCallback(
+    async (steps: RebaseStep[]) => {
+      if (!repo || !rebaseFrom) return;
+      setBusy(true);
+      setRebaseError(null);
+      try {
+        const outcome = await rebaseInteractive(repo.path, rebaseFrom.oid, steps);
+        setOperation(outcome.operation);
+        await afterHistoryChange(repo.path);
+
+        if (outcome.conflicted) {
+          setToast({
+            kind: "error",
+            messageKey: "toast.rebaseConflicted",
+            params: { count: outcome.operation.conflicts.length },
+          });
+        } else {
+          setToast({
+            kind: "ok",
+            messageKey: "toast.rebased",
+            params: { name: rebaseFrom.shortOid },
+          });
+        }
+        setRebaseFrom(null);
+      } catch (err) {
+        setRebaseError(toIpcError(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [repo, rebaseFrom, afterHistoryChange],
   );
 
   const handleCherryPick = useCallback(
@@ -945,7 +1012,10 @@ export default function App() {
           onContinue={() => void runAdvance("continue")}
           onSkip={() => void runAdvance("skip")}
           onAbort={() => void runAdvance("abort")}
-          onResolve={(path) => setSelection({ path, staged: false })}
+          onResolve={(path) => {
+            setBlame(null);
+            setSelection({ path, staged: false });
+          }}
         />
       )}
 
@@ -1031,7 +1101,18 @@ export default function App() {
           </BranchSidebar>
 
           <div className="content">
-            {selection ? (
+            {blame ? (
+              /* Blame owns the content area while it is open: it describes the
+                 committed file, not the pending change, so it cannot share the
+                 pane with the diff. */
+              <BlamePanel
+                key={`${repo.path}:${blame}`}
+                repoPath={repo.path}
+                file={blame}
+                rev={null}
+                onClose={() => setBlame(null)}
+              />
+            ) : selection ? (
               conflictedSelection ? (
                 /* Resolver: the three index versions plus the three ways out */
                 <ConflictPanel
@@ -1060,6 +1141,7 @@ export default function App() {
                   onClose={() => setSelection(null)}
                   onStageHunk={handleStageHunk}
                   onUnstageHunk={handleUnstageHunk}
+                  onBlame={() => setBlame(selection.path)}
                 />
               )
             ) : (
@@ -1070,6 +1152,7 @@ export default function App() {
                 path={repo.path}
                 headShort={repo.headShort}
                 onCherryPick={writable ? handleCherryPick : undefined}
+                onRebaseFrom={writable ? handleOpenRebase : undefined}
               />
             )}
 
@@ -1243,6 +1326,22 @@ export default function App() {
             });
             void openPath(report.path);
           }}
+        />
+      )}
+
+      {repo && rebaseFrom && (
+        <RebaseDialog
+          repoPath={repo.path}
+          upstream={rebaseFrom.oid}
+          busy={busy}
+          error={rebaseError}
+          onClose={() => {
+            if (!busy) {
+              setRebaseFrom(null);
+              setRebaseError(null);
+            }
+          }}
+          onSubmit={(steps) => void submitRebase(steps)}
         />
       )}
 

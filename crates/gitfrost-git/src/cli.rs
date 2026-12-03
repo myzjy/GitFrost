@@ -313,6 +313,31 @@ fn exec_tolerant(cwd: &Path, args: &[&str], editorless: bool) -> IpcResult<GitRu
     })
 }
 
+/// Runs git with extra environment variables, keeping the exit status.
+///
+/// Interactive rebase replaces the `true` no-op editors above with commands of its
+/// own: `GIT_SEQUENCE_EDITOR` is a command string git runs through a shell, so the
+/// helper's path and the prepared plan files have to travel as environment
+/// variables rather than as arguments to git itself.
+pub fn run_git_env(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> IpcResult<GitRun> {
+    let git = resolve_git(None);
+    let mut cmd = base_command(&git);
+    cmd.current_dir(cwd)
+        .arg("-c")
+        .arg("core.quotepath=false");
+
+    for (key, value) in envs {
+        cmd.env(key, value);
+    }
+
+    let output = cmd.args(args).output().map_err(|err| spawn_error(&git, err))?;
+    Ok(GitRun {
+        success: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
 /// Maps a finished-but-failed run into an error.
 ///
 /// For callers that ran git tolerantly (to tell a conflict from a genuine

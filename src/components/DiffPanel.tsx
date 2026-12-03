@@ -16,6 +16,8 @@ interface Props {
   onClose: () => void;
   onStageHunk: (hunkIndex: number) => void;
   onUnstageHunk: (hunkIndex: number) => void;
+  /** Opens the blame view for this file; omitted when blame does not apply. */
+  onBlame?: () => void;
 }
 
 /**
@@ -38,6 +40,7 @@ export default function DiffPanel({
   onClose,
   onStageHunk,
   onUnstageHunk,
+  onBlame,
 }: Props) {
   const [diff, setDiff] = useState<FileDiff | null>(null);
   const [error, setError] = useState<IpcError | null>(null);
@@ -96,6 +99,12 @@ export default function DiffPanel({
             )}
           </span>
         </div>
+
+        {onBlame && diff && !diff.isUntracked && (
+          <button type="button" className="btn btn-ghost btn-sm diff-blame" onClick={onBlame}>
+            {t("diff.blame")}
+          </button>
+        )}
       </div>
 
       <div className={`diff-body${loading ? " is-loading" : ""}`}>

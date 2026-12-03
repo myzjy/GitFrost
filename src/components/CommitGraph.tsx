@@ -55,12 +55,18 @@ interface CommitGraphProps {
   headShort: string | null;
   /** Offered through the row context menu; omitted when writes are disabled. */
   onCherryPick?: (oid: string, shortOid: string) => void;
+  /**
+   * Opens the interactive rebase dialog with this commit as the new base, i.e.
+   * replay everything after it. Omitted when writes are disabled.
+   */
+  onRebaseFrom?: (oid: string, shortOid: string) => void;
 }
 
 export default function CommitGraph({
   path,
   headShort,
   onCherryPick,
+  onRebaseFrom,
 }: CommitGraphProps) {
   const [rows, setRows] = useState<CommitNode[]>([]);
   const [maxLanes, setMaxLanes] = useState(1);
@@ -278,13 +284,13 @@ export default function CommitGraph({
                 tabIndex={0}
                 onClick={() => setSelected(row.oid)}
                 onContextMenu={(event) => {
-                  if (!onCherryPick) return;
+                  if (!onCherryPick && !onRebaseFrom) return;
                   event.preventDefault();
                   // Keep the menu inside the window: a right click on the last row
                   // would otherwise open it below the viewport.
                   setMenu({
-                    x: Math.min(event.clientX, window.innerWidth - 220),
-                    y: Math.min(event.clientY, window.innerHeight - 60),
+                    x: Math.min(event.clientX, window.innerWidth - 260),
+                    y: Math.min(event.clientY, window.innerHeight - 110),
                     row,
                   });
                 }}
@@ -328,23 +334,39 @@ export default function CommitGraph({
         </div>
       </div>
 
-      {menu && onCherryPick && (
+      {menu && (onCherryPick || onRebaseFrom) && (
         <div
           className="graph-menu"
           style={{ left: menu.x, top: menu.y }}
           role="menu"
         >
-          <button
-            type="button"
-            className="graph-menu-item"
-            role="menuitem"
-            onClick={() => {
-              onCherryPick(menu.row.oid, menu.row.shortOid);
-              setMenu(null);
-            }}
-          >
-            {t("graph.cherryPick", { short: menu.row.shortOid })}
-          </button>
+          {onCherryPick && (
+            <button
+              type="button"
+              className="graph-menu-item"
+              role="menuitem"
+              onClick={() => {
+                onCherryPick(menu.row.oid, menu.row.shortOid);
+                setMenu(null);
+              }}
+            >
+              {t("graph.cherryPick", { short: menu.row.shortOid })}
+            </button>
+          )}
+          {/* Rebasing from the HEAD row would replay nothing: the range is empty. */}
+          {onRebaseFrom && !menu.row.isHead && (
+            <button
+              type="button"
+              className="graph-menu-item"
+              role="menuitem"
+              onClick={() => {
+                onRebaseFrom(menu.row.oid, menu.row.shortOid);
+                setMenu(null);
+              }}
+            >
+              {t("graph.rebaseFrom", { short: menu.row.shortOid })}
+            </button>
+          )}
         </div>
       )}
     </section>

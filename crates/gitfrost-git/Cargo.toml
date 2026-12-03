@@ -15,3 +15,10 @@ gitfrost-diff = { path = "../gitfrost-diff" }
 # Reads (status / refs / HEAD / remotes) go through libgit2; writes go through
 # the git CLI
 git2 = "0.21"
+
+# git invokes this target as GIT_SEQUENCE_EDITOR / GIT_EDITOR during an
+# interactive rebase. The app binary handles the same modes in-process, so the
+# target exists for the integration tests that cannot run the Tauri binary.
+[[bin]]
+name = "gitfrost-edit"
+path = "src/bin/gitfrost-edit.rs"
