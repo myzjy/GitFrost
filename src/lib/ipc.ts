@@ -720,6 +720,30 @@ export function tagPush(
   return invoke<TagList>("tag_push", { path, remote, name });
 }
 
+/** State of the commit-graph file that speeds up history walks. */
+export interface CommitGraphStatus {
+  /** The single-file graph exists — the only layout libgit2 reads */
+  present: boolean;
+  /** A split chain exists (written by git gc); libgit2 cannot read it */
+  splitChain: boolean;
+  /** Commits covered by the single-file graph; 0 when there is none */
+  commits: number;
+  sizeBytes: number;
+  /** File modification time, unix seconds */
+  writtenAt: number | null;
+  /** Why the file cannot be used, when it exists but does not parse */
+  problem: string | null;
+}
+
+export function commitGraphStatus(path: string): Promise<CommitGraphStatus> {
+  return invoke<CommitGraphStatus>("commit_graph_status", { path });
+}
+
+/** Writes a commit-graph covering every ref, then reports the result. */
+export function commitGraphWrite(path: string): Promise<CommitGraphStatus> {
+  return invoke<CommitGraphStatus>("commit_graph_write", { path });
+}
+
 /**
  * The four operations that can be left half-finished.
  *

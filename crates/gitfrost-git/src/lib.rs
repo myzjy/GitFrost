@@ -17,8 +17,8 @@
 //! geometry, working tree status, single-file diffs, staging, commits,
 //! fetch / pull / push with streamed progress, cloning, stashes, tags,
 //! merge / rebase / cherry-pick with conflict detection and resolution,
-//! per-line blame, and interactive rebase through a self-re-entering editor
-//! helper.
+//! per-line blame, interactive rebase through a self-re-entering editor helper,
+//! and commit-graph maintenance.
 
 use std::fmt;
 use std::path::Path;
@@ -31,6 +31,7 @@ mod branch;
 mod cli;
 mod clone;
 mod commit;
+mod commitgraph;
 mod conflict;
 mod diff;
 pub mod editor;
@@ -51,6 +52,7 @@ pub use branch::{create_branch, delete_branch, list_branches, rename_branch, swi
 pub use cli::{configured_git, detect_git, git_candidates, set_configured_git};
 pub use clone::clone_repo;
 pub use commit::{commit, last_commit_message};
+pub use commitgraph::{commit_graph_status, write_commit_graph};
 pub use conflict::{conflict_sides, resolve_conflict};
 pub use diff::{file_diff, stage_hunk, stage_paths, unstage_hunk, unstage_paths};
 pub use history::history_page;

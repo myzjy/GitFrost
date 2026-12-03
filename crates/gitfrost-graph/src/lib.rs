@@ -53,6 +53,20 @@ pub struct GraphRow {
     pub edges: Vec<GraphEdge>,
 }
 
+/// A copy of the lane state after some row.
+///
+/// The whole state is the set of lanes still waiting for a commit plus the
+/// colour counter — a handful of entries, not one per row. That is what makes it
+/// worth caching: a caller that walked a prefix earlier can restore this instead
+/// of feeding thousands of rows back through [`GraphLayout::push`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayoutSnapshot {
+    lanes: Vec<Option<String>>,
+    colors: Vec<u32>,
+    next_color: u32,
+    max_lanes: u16,
+}
+
 /// Incremental lane layout state.
 ///
 /// `lanes[i]` holds the oid lane `i` is waiting for; `None` means the lane is
@@ -82,6 +96,28 @@ impl GraphLayout {
     /// Lanes currently in use.
     pub fn active_lanes(&self) -> usize {
         self.lanes.iter().filter(|lane| lane.is_some()).count()
+    }
+
+    /// Copies the state so a later caller can resume from this exact row.
+    pub fn snapshot(&self) -> LayoutSnapshot {
+        LayoutSnapshot {
+            lanes: self.lanes.clone(),
+            colors: self.colors.clone(),
+            next_color: self.next_color,
+            // `max_lanes` only grows, and it drives the gutter width: resuming
+            // below a wide merge must not shrink the gutter back.
+            max_lanes: self.max_lanes.max(self.lanes.len() as u16),
+        }
+    }
+
+    /// Rebuilds the state captured by [`GraphLayout::snapshot`].
+    pub fn restore(snapshot: &LayoutSnapshot) -> Self {
+        Self {
+            lanes: snapshot.lanes.clone(),
+            colors: snapshot.colors.clone(),
+            next_color: snapshot.next_color,
+            max_lanes: snapshot.max_lanes,
+        }
     }
 
     /// Places one commit and advances the lane state.
@@ -377,6 +413,66 @@ mod tests {
                 .iter()
                 .any(|edge| edge.from_lane == 1 && edge.to_lane == 0),
             "the side branch folds back into the mainline"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_resumes_the_same_layout() {
+        // 6 -> 5, 4 ; 5 -> 3 ; 4 -> 3 ; 3 -> 2 ; 2 -> root
+        let steps: [(String, Vec<String>); 5] = [
+            (oid(6), parents(&[5, 4])),
+            (oid(5), parents(&[3])),
+            (oid(4), parents(&[3])),
+            (oid(3), parents(&[2])),
+            (oid(2), vec![]),
+        ];
+
+        let mut whole = GraphLayout::new();
+        let mut expected = Vec::new();
+        for (index, (commit, parents)) in steps.iter().enumerate() {
+            let row = whole.push(commit, parents);
+            if index >= 2 {
+                expected.push(row);
+            }
+        }
+
+        // Walk the first two rows, keep the state, then continue from it.
+        let mut split = GraphLayout::new();
+        split.push(&steps[0].0, &steps[0].1);
+        split.push(&steps[1].0, &steps[1].1);
+        let snapshot = split.snapshot();
+
+        let mut resumed = GraphLayout::restore(&snapshot);
+        let mut actual = Vec::new();
+        for (commit, parents) in steps.iter().skip(2) {
+            actual.push(resumed.push(commit, parents));
+        }
+
+        assert_eq!(
+            actual, expected,
+            "resuming from a snapshot must lay out exactly like one continuous walk"
+        );
+        assert_eq!(resumed.max_lanes(), whole.max_lanes());
+        assert_eq!(resumed.active_lanes(), whole.active_lanes());
+    }
+
+    #[test]
+    fn a_snapshot_keeps_the_width_of_a_merge_it_cannot_see() {
+        let mut layout = GraphLayout::new();
+        // A three-parent merge widens the gutter to three lanes...
+        layout.push(&oid(9), &parents(&[8, 7, 6]));
+        layout.push(&oid(8), &parents(&[5]));
+        layout.push(&oid(7), &parents(&[5]));
+        layout.push(&oid(6), &parents(&[5]));
+
+        let snapshot = layout.snapshot();
+        let resumed = GraphLayout::restore(&snapshot);
+
+        assert_eq!(snapshot.clone().max_lanes, 3);
+        assert_eq!(
+            resumed.max_lanes(),
+            3,
+            "the gutter must not narrow when the walk resumes below the merge"
         );
     }
 }

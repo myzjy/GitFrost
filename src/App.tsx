@@ -28,6 +28,8 @@ import {
   branchRename,
   branchSwitch,
   cherryPick,
+  commitGraphStatus,
+  commitGraphWrite,
   gitDetect,
   isTauri,
   mergeStart,
@@ -53,6 +55,7 @@ import {
   unstageHunk,
   unstagePaths,
   type BranchList,
+  type CommitGraphStatus,
   type CommitResult,
   type FileStatus,
   type GitEnv,
@@ -103,6 +106,14 @@ function loadRecent(): RecentEntry[] {
   } catch {
     return [];
   }
+}
+
+/** Human-readable file size for the commit-graph line. */
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  return `${(kb / 1024).toFixed(2)} MB`;
 }
 
 function saveRecent(list: RecentEntry[]): RecentEntry[] {
@@ -169,6 +180,11 @@ export default function App() {
   // Stashes and tags: secondary panels, loaded alongside the branches.
   const [stashes, setStashes] = useState<StashList | null>(null);
   const [tags, setTags] = useState<TagList | null>(null);
+  // The commit-graph on disk, which decides how fast history paging is.
+  const [commitGraph, setCommitGraph] = useState<CommitGraphStatus | null>(null);
+  // The open repository, readable from async callbacks that outlive a switch.
+  const repoPathRef = useRef<string | null>(null);
+  const [graphBusy, setGraphBusy] = useState(false);
   // The half-finished operation, if any: drives the banner and the guards.
   const [operation, setOperation] = useState<OperationState | null>(null);
   // Interactive rebase: the commit the branch is replayed onto, plus the last
@@ -239,6 +255,10 @@ export default function App() {
    * Deliberately non-fatal: a bare repository has no working tree, and a status
    * failure must not stop the repository from opening.
    */
+  useEffect(() => {
+    repoPathRef.current = repo?.path ?? null;
+  }, [repo]);
+
   const loadWorktree = useCallback(async (path: string) => {
     try {
       setWorktree(await statusRead(path));
@@ -254,12 +274,16 @@ export default function App() {
    * should still show its tags, and neither panel is worth failing the open for.
    */
   const loadExtras = useCallback(async (path: string) => {
-    const [stashResult, tagResult] = await Promise.allSettled([
+    const [stashResult, tagResult, graphResult] = await Promise.allSettled([
       stashList(path),
       tagList(path),
+      commitGraphStatus(path),
     ]);
     setStashes(stashResult.status === "fulfilled" ? stashResult.value : null);
     setTags(tagResult.status === "fulfilled" ? tagResult.value : null);
+    setCommitGraph(
+      graphResult.status === "fulfilled" ? graphResult.value : null,
+    );
   }, []);
 
   /**
@@ -711,6 +735,40 @@ export default function App() {
     },
     [repo, rebaseFrom, afterHistoryChange],
   );
+
+  /**
+   * Writes a commit-graph covering every ref.
+   *
+   * Separate from the global `busy` flag on purpose: it is a maintenance action on
+   * a file, not a repository write, and locking the whole window behind it would
+   * stop the user from doing anything else while a large history is indexed.
+   */
+  const buildCommitGraph = useCallback(async () => {
+    if (!repo) return;
+    const target = repo.path;
+    setGraphBusy(true);
+    try {
+      const status = await commitGraphWrite(target);
+      // A build can outlive the window it was started from: dropping the result on
+      // a repository switch beats showing the old repository's status under the new
+      // repository's name.
+      if (repoPathRef.current !== target) return;
+      setCommitGraph(status);
+      setToast({
+        kind: "ok",
+        messageKey: "toast.commitGraphBuilt",
+        params: { count: status.commits },
+      });
+    } catch (err) {
+      setToast({
+        kind: "error",
+        messageKey: "toast.commitGraphFailed",
+        error: toIpcError(err),
+      });
+    } finally {
+      setGraphBusy(false);
+    }
+  }, [repo]);
 
   const handleCherryPick = useCallback(
     (oid: string, shortOid: string) => {
@@ -1200,6 +1258,38 @@ export default function App() {
                     {repo.headTime
                       ? formatRelative(repo.headTime, locale)
                       : "—"}
+                  </dd>
+                </div>
+                <div>
+                  <dt title={t("repo.commitGraphHint")}>
+                    {t("repo.commitGraph")}
+                  </dt>
+                  <dd>
+                    {commitGraph
+                      ? commitGraph.problem
+                        ? t("repo.commitGraphBroken")
+                        : commitGraph.present
+                          ? t("repo.commitGraphReady", {
+                              count: commitGraph.commits,
+                              size: formatSize(commitGraph.sizeBytes),
+                            })
+                          : commitGraph.splitChain
+                            ? t("repo.commitGraphSplit")
+                            : t("repo.commitGraphMissing")
+                      : "—"}
+                    <button
+                      type="button"
+                      className="btn btn-sm meta-action"
+                      onClick={() => void buildCommitGraph()}
+                      disabled={graphBusy}
+                      title={t("repo.commitGraphHint")}
+                    >
+                      {graphBusy
+                        ? t("dialog.working")
+                        : commitGraph?.present
+                          ? t("repo.commitGraphRebuild")
+                          : t("repo.commitGraphBuild")}
+                    </button>
                   </dd>
                 </div>
               </dl>

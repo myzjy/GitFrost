@@ -2653,3 +2653,12 @@ code {
   color: var(--warn);
   font-size: 12px;
 }
+
+/* ---- commit-graph row in the repository meta list ---- */
+
+.meta .meta-action {
+  margin-left: 8px;
+  padding: 1px 7px;
+  font-size: 11px;
+  vertical-align: 1px;
+}

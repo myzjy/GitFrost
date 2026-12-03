@@ -19,8 +19,8 @@ use gitfrost_git::{
 use gitfrost_ipc::{
     AppInfo, BlameReport, BranchList, CloneReport, CommitPage, CommitResult, ConflictResolution,
     ConflictSides, ErrCode, FileDiff, GitCandidate, GitEnv, IpcError, IpcResult, OperationOutcome,
-    OperationState, ProgressEvent, RebasePlan, RebaseStep, RepoInfo, Settings, StashList,
-    StashPushOutcome, SyncReport, TagList, WorktreeStatus,
+    CommitGraphStatus, OperationState, ProgressEvent, RebasePlan, RebaseStep, RepoInfo, Settings,
+    StashList, StashPushOutcome, SyncReport, TagList, WorktreeStatus,
 };
 
 mod settings;
@@ -585,6 +585,18 @@ fn file_blame(path: String, file: String, rev: Option<String>) -> IpcResult<Blam
     gitfrost_git::blame_file(&PathBuf::from(path), &file, rev.as_deref())
 }
 
+/// What is on disk for the commit-graph that accelerates history walks.
+#[tauri::command]
+fn commit_graph_status(path: String) -> IpcResult<CommitGraphStatus> {
+    gitfrost_git::commit_graph_status(&PathBuf::from(path))
+}
+
+/// Writes a single-file commit-graph covering every ref.
+#[tauri::command]
+fn commit_graph_write(path: String) -> IpcResult<CommitGraphStatus> {
+    gitfrost_git::write_commit_graph(&PathBuf::from(path))
+}
+
 /// The three versions of one conflicted file.
 #[tauri::command]
 fn conflict_sides(path: String, file: String) -> IpcResult<ConflictSides> {
@@ -661,6 +673,8 @@ pub fn run() {
             operation_skip,
             operation_abort,
             file_blame,
+            commit_graph_status,
+            commit_graph_write,
             conflict_sides,
             conflict_resolve
         ])

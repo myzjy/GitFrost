@@ -250,7 +250,10 @@ pub struct CommitRef {
 }
 
 /// One graph edge from a row down to the next row.
-#[derive(Debug, Clone, Copy, Serialize)]
+///
+/// `PartialEq` is part of the contract, not a convenience: the history cache
+/// compares rows it recomputed against rows it kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommitGraphEdge {
     /// Lane the edge leaves from
@@ -264,7 +267,7 @@ pub struct CommitGraphEdge {
 }
 
 /// A lane that is still active below a row.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommitLaneSlot {
     pub lane: u16,
@@ -537,6 +540,29 @@ pub struct StashPushOutcome {
     /// False when there was nothing to save
     pub saved: bool,
     pub entries: Vec<StashEntry>,
+}
+
+/// State of the commit-graph file that lets a history walk skip inflating every
+/// commit object.
+///
+/// The distinction that matters: libgit2 reads `<objects>/info/commit-graph` and
+/// nothing else, while `git gc` writes the split layout under
+/// `info/commit-graphs/`. A repository can therefore have a commit-graph and
+/// still walk slowly, which is what `present` and `split_chain` together say.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitGraphStatus {
+    /// The single-file graph libgit2 actually reads exists.
+    pub present: bool,
+    /// A split chain exists; written by `git gc`, invisible to libgit2.
+    pub split_chain: bool,
+    /// Commits covered by the single-file graph; 0 when there is none.
+    pub commits: u64,
+    pub size_bytes: u64,
+    /// File modification time, unix seconds.
+    pub written_at: Option<i64>,
+    /// Why the file cannot be used, when it exists but does not parse.
+    pub problem: Option<String>,
 }
 
 /// One tag.
