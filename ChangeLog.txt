@@ -12,6 +12,58 @@ GitFrost ChangeLog
 
 
 ================================================================================
+2026-12-03 · v0.2.2 · P1 第二批：合并 · 变基 · 拣选 · 冲突解决
+================================================================================
+关联需求：TAPD 1156916001001000293（GitFrost 项目立项）
+标签：v0.2.2
+
+[新增] crates/gitfrost-git/operation.rs —— 操作状态机
+       · 用 libgit2 的 Repository::state() 判定 merge / rebase / cherry-pick /
+         revert，而不是自己探测 MERGE_HEAD、rebase-merge、CHERRY_PICK_HEAD：
+         这几个标记之间的优先级 libgit2 已经编码，手写一份只会跟它分叉
+       · 细节仍要读标记文件：rebase 的 msgnum/end 给进度、head-name 给原分支、
+         onto_name 给用户输入的目标；cherry-pick 的 sequencer/todo+done 算步数
+       · 冲突分类只看 index 三阶段是否齐全 —— 这正是 git 自己区分
+         "both modified" 与 "one side deleted it" 的依据
+       · MERGE_MSG 取第一个非 # 行：git 会往里塞 "# Conflicts:" 提示，直接取
+         首行会显示成空字符串或一句注释
+[新增] crates/gitfrost-git/merge.rs —— 启动与推进
+       · 冲突是结果不是错误：git 用退出码报告冲突，但操作还活着、用户有事要做，
+         折叠成 Err 会让每个调用方都得特判一个错误码并丢掉状态快照
+       · 冲突判定三重条件：git 失败 + 操作仍在进行 + index 真有未合并条目。
+         任意两条都会误判 —— 失败的 merge 可能是工作区脏，进行中的 rebase 在
+         两个提交之间没有冲突
+       · merge 必须带 --no-edit：不带的话干净合并会打开提交信息编辑器，
+         等一个永远不会来的输入
+       · continue / skip / abort 按仓库当前状态分发，前端不需要知道是哪种操作；
+         merge 没有 skip（它只产出一个合并结果），单独报错而不是给个必失败的按钮
+       · continue 与 rebase 走 GIT_EDITOR=true：没有终端可给，不注入就会卡死
+[新增] crates/gitfrost-git/conflict.rs —— 冲突解决
+       · 三方内容从 index stage 1/2/3 读 blob，不读工作区：此刻工作区里是
+         git 写的冲突标记，谁都不想拿它做对照
+       · 「取我们的」在某侧已删除时不是 checkout —— 那个 stage 根本不存在，
+         走了会报 "does not have our version"。删除也是一种决议，单独一条路径：
+         删工作区文件 + git rm --cached 清掉所有 stage
+       · 二进制不给文本（NUL 字节探测），超 200 KB 截断：40 MB 的冲突文件
+         送过去只会把渲染进程卡死，没人靠读它解决冲突
+[新增] 前端 —— 操作横幅、冲突解决面板、入口
+       · OperationBanner 常驻：有操作在进行时，变更列表里那棵树不是用户的树，
+         大多数写按钮也会被拒绝，横幅是唯一能解释原因的地方
+       · ConflictPanel 三栏对照（共同祖先 / 我们 / 他们）+ 取一边或标记已解决；
+         P1 不做内嵌编辑器 —— 语法高亮、按 hunk 选择、撤销少一半都不如
+         直接让用户用他已经信任的编辑器，「标记已解决」是桥
+       · 分支侧栏加合并 / 变基按钮（对当前分支禁用），提交图右键拣选
+[变更] 错误码补 operationInProgress / nothingInProgress
+       · "no rebase in progress" 包含 "rebase in progress" 子串，判定顺序必须先
+         认前者，否则一个已经结束的操作会被读成仍在运行
+       · 新增 cannot rebase / cannot cherry-pick / 冲突解决后变空提交的映射
+[构建] 单测 109 → 129（新增 20 个，全部跑在真实临时仓库上）
+[修复] 测试仓库的初始分支
+       · libgit2 不读 init.defaultBranch，普通 init 在每台机器上都产出 master，
+         按 main 写的用例等于依赖运行者。改用 init_opts + initial_head("main")
+
+
+================================================================================
 2026-12-03 · v0.2.1 · P1 第一批：克隆 · 暂存 · 标签
 ================================================================================
 关联需求：TAPD 1156916001001000293（GitFrost 项目立项）

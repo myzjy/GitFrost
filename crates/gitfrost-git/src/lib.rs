@@ -15,7 +15,8 @@
 //! Current state: git version probing, repository open (read-only snapshot),
 //! branch listing and branch operations, paged commit history with graph
 //! geometry, working tree status, single-file diffs, staging, commits,
-//! fetch / pull / push with streamed progress, cloning, stashes and tags.
+//! fetch / pull / push with streamed progress, cloning, stashes, tags,
+//! merge / rebase / cherry-pick with conflict detection and resolution.
 
 use std::fmt;
 use std::path::Path;
@@ -27,8 +28,11 @@ mod branch;
 mod cli;
 mod clone;
 mod commit;
+mod conflict;
 mod diff;
 mod history;
+mod merge;
+mod operation;
 mod stash;
 mod status;
 mod sync;
@@ -41,8 +45,13 @@ pub use branch::{create_branch, delete_branch, list_branches, rename_branch, swi
 pub use cli::{configured_git, detect_git, git_candidates, set_configured_git};
 pub use clone::clone_repo;
 pub use commit::{commit, last_commit_message};
+pub use conflict::{conflict_sides, resolve_conflict};
 pub use diff::{file_diff, stage_hunk, stage_paths, unstage_hunk, unstage_paths};
 pub use history::history_page;
+pub use merge::{
+    cherry_pick, merge_start, operation_abort, operation_continue, operation_skip, rebase_start,
+};
+pub use operation::read_operation;
 pub use stash::{stash_apply, stash_drop, stash_list, stash_push};
 pub use status::read_status;
 pub use sync::{fetch, pull, push};

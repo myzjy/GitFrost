@@ -31,7 +31,13 @@ pub fn temp_dir(tag: &str) -> PathBuf {
 /// on whose machine it runs on.
 pub fn repo_with_commit(tag: &str) -> PathBuf {
     let dir = temp_dir(tag);
-    let repo = Repository::init(&dir).expect("init failed");
+
+    // The initial branch has to be pinned: libgit2 does not read
+    // `init.defaultBranch`, so a plain init produces `master` on every machine
+    // and a test written against `main` would fail depending on who runs it.
+    let mut opts = git2::RepositoryInitOptions::new();
+    opts.initial_head("main");
+    let repo = Repository::init_opts(&dir, &opts).expect("init failed");
 
     {
         let mut config = repo.config().expect("config failed");
@@ -81,4 +87,25 @@ pub fn commit_count(dir: &Path) -> usize {
     let mut walk = repo.revwalk().expect("revwalk failed");
     walk.push_head().expect("push_head failed");
     walk.count()
+}
+
+/// Runs git in `dir` and panics with its output when it fails.
+///
+/// Setup goes through the CLI rather than libgit2 so a fixture cannot succeed by
+/// a route the user's own command line would not take.
+pub fn git(dir: &Path, args: &[&str]) {
+    let run = crate::cli::run_git_allow_failure(dir, args).expect("git should run");
+    assert!(
+        run.success,
+        "git {:?} failed: {}",
+        args,
+        run.stderr.trim()
+    );
+}
+
+/// Writes a file, stages it and commits it.
+pub fn commit_file(dir: &Path, name: &str, content: &str, message: &str) {
+    fs::write(dir.join(name), content).expect("failed to write file");
+    git(dir, &["add", name]);
+    git(dir, &["commit", "-q", "-m", message]);
 }

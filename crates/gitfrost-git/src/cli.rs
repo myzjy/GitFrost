@@ -248,6 +248,79 @@ pub fn run_git_input(cwd: &Path, args: &[&str], stdin: &str) -> IpcResult<String
     exec(cwd, args, Some(stdin))
 }
 
+/// Result of a git run that is allowed to fail.
+///
+/// merge / rebase / cherry-pick report a conflict through the exit code, and a
+/// conflict is not a failure: the operation is running and the user has work to
+/// do. Those paths need stdout, stderr and the exit status separately instead of
+/// the `IpcResult` collapsing them into one error.
+pub struct GitRun {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl GitRun {
+    /// Informational lines from both streams, progress filtered out.
+    ///
+    /// git writes merge summaries to stdout and conflict notes to stderr, so a
+    /// report built from one stream only always looks half-empty.
+    pub fn lines(&self) -> Vec<String> {
+        self.stdout
+            .lines()
+            .chain(self.stderr.lines())
+            .map(str::trim_end)
+            .filter(|line| !line.trim().is_empty())
+            .filter(|line| !line.contains('%'))
+            .map(str::to_string)
+            .collect()
+    }
+}
+
+/// Runs git and hands back the exit status instead of mapping it to an error.
+pub fn run_git_allow_failure(cwd: &Path, args: &[&str]) -> IpcResult<GitRun> {
+    exec_tolerant(cwd, args, false)
+}
+
+/// Runs git with the message editor disabled.
+///
+/// `merge --continue` and `rebase --continue` open the commit message editor.
+/// GitFrost has no editor to hand them: without this the child process waits on
+/// a detached console forever and the command looks like a hang rather than a
+/// stuck dialog. `true` is a shell builtin, and git runs the editor through a
+/// shell, so this works on Windows too.
+pub fn run_git_editorless(cwd: &Path, args: &[&str]) -> IpcResult<GitRun> {
+    exec_tolerant(cwd, args, true)
+}
+
+fn exec_tolerant(cwd: &Path, args: &[&str], editorless: bool) -> IpcResult<GitRun> {
+    let git = resolve_git(None);
+    let mut cmd = base_command(&git);
+    cmd.current_dir(cwd)
+        .arg("-c")
+        .arg("core.quotepath=false");
+
+    if editorless {
+        cmd.env("GIT_EDITOR", "true")
+            .env("GIT_SEQUENCE_EDITOR", "true");
+    }
+
+    let output = cmd.args(args).output().map_err(|err| spawn_error(&git, err))?;
+    Ok(GitRun {
+        success: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+/// Maps a finished-but-failed run into an error.
+///
+/// For callers that ran git tolerantly (to tell a conflict from a genuine
+/// failure) and then decided the failure really is one.
+pub fn failure_of(run: &GitRun) -> IpcError {
+    map_failure(&run.stderr, &run.stdout)
+}
+
 /// Combined output of a streamed git run.
 pub struct StreamOutput {
     pub stdout: String,
@@ -502,6 +575,49 @@ pub fn map_stderr(stderr: &str) -> IpcError {
             ErrCode::CloneFailed,
             Some("check the URL, your network connection and your credentials"),
         )
+    } else if lower.contains("no rebase in progress")
+        || lower.contains("no cherry-pick or revert in progress")
+        || lower.contains("no merge to abort")
+        || lower.contains("there is no merge")
+    {
+        // Must come before the OperationInProgress rule: "no rebase in progress"
+        // contains "rebase in progress" verbatim, so the order decides whether a
+        // finished operation reads as still running.
+        (
+            ErrCode::NothingInProgress,
+            Some("refresh: the operation may have finished or been aborted already"),
+        )
+    } else if lower.contains("you have not concluded your merge")
+        || lower.contains("rebase in progress")
+        || lower.contains("cherry-pick is already in progress")
+        || lower.contains("a cherry-pick or revert is in progress")
+        || lower.contains("revert is already in progress")
+        || lower.contains("you are in the middle of")
+    {
+        (
+            ErrCode::OperationInProgress,
+            Some("finish or abort the operation in progress before starting another one"),
+        )
+    } else if lower.contains("cannot rebase")
+        || lower.contains("cannot cherry-pick")
+        || lower.contains("cannot revert")
+        || lower.contains("you have unstaged changes")
+        || lower.contains("your index contains uncommitted changes")
+    {
+        (
+            ErrCode::DirtyWorktree,
+            Some("commit or stash local changes before starting this operation"),
+        )
+    } else if lower.contains("now empty") {
+        (
+            ErrCode::NothingToCommit,
+            Some("the conflict resolution left this commit empty; skip it instead of committing"),
+        )
+    } else if lower.contains("you need to resolve your current index first") {
+        (
+            ErrCode::Conflict,
+            Some("resolve the conflicted files first"),
+        )
     } else if lower.contains("patch does not apply")
         || lower.contains("while searching for")
         || lower.contains("does not exist in index")
@@ -606,16 +722,16 @@ pub fn map_stderr(stderr: &str) -> IpcError {
                 "the branch is in use by the current working tree; switch to another branch first",
             ),
         )
-    } else if lower.contains("would be overwritten by merge")
-        || lower.contains("conflict (")
+    } else if lower.contains("conflict (")
         || lower.contains("fix conflicts")
         || lower.contains("merge conflict")
     {
         (
             ErrCode::Conflict,
-            Some("resolve the conflicted files, then continue: the stash entry is kept until it applies cleanly"),
+            Some("resolve the conflicted files, then continue or abort the operation"),
         )
-    } else if lower.contains("would be overwritten")
+    } else if lower.contains("would be overwritten by merge")
+        || lower.contains("would be overwritten")
         || lower.contains("commit your changes or stash")
         || lower.contains("please move or remove them")
     {

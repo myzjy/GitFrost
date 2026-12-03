@@ -63,6 +63,11 @@ pub enum ErrCode {
     CloneFailed,
     /// There is no stash entry to apply or drop
     StashEmpty,
+    /// A merge / rebase / cherry-pick is still in progress and must be finished
+    /// or aborted first
+    OperationInProgress,
+    /// There is nothing to act on: a finished rebase, an empty cherry-pick queue
+    NothingInProgress,
 }
 
 /// IPC error envelope, aligned with section 7.1 of the technical design.
@@ -554,6 +559,125 @@ pub struct TagInfo {
 #[serde(rename_all = "camelCase")]
 pub struct TagList {
     pub tags: Vec<TagInfo>,
+}
+
+/// A multi-step operation that can be left half-finished.
+///
+/// These four share one trait that matters to the UI: git parks the repository
+/// in a special state, refuses most other writes, and needs an explicit
+/// continue / skip / abort. Treating them as one concept keeps the banner, the
+/// conflict list and the guards in one place instead of four.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RepoOperationKind {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+/// How the two sides disagree on one path.
+///
+/// Derived from which of the three index stages exist, which is also how git
+/// itself decides what to print: a missing stage is the whole difference
+/// between "both modified" and "we deleted it".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictKind {
+    /// All three stages present: both sides changed the file
+    BothModified,
+    /// No common ancestor: both sides added a file with the same name
+    BothAdded,
+    /// We deleted it, they changed it
+    DeletedByUs,
+    /// They deleted it, we changed it
+    DeletedByThem,
+    /// Both sides deleted it (left in the index by some tools)
+    BothDeleted,
+    /// Added on our side only, already present on theirs
+    AddedByUs,
+    /// Added on their side only, already present on ours
+    AddedByThem,
+}
+
+/// One conflicted path.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictEntry {
+    /// Repository-relative path, forward slashes
+    pub path: String,
+    pub kind: ConflictKind,
+}
+
+/// Everything the UI needs to explain "you are in the middle of something".
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationState {
+    /// False when the repository is clean; every other field is then empty
+    pub in_progress: bool,
+    pub kind: Option<RepoOperationKind>,
+    /// Branch HEAD points at while the operation runs
+    pub branch: Option<String>,
+    /// What is being brought in: the merged branch, the rebase target, the
+    /// cherry-picked commit
+    pub target: Option<String>,
+    /// One line describing the operation, taken from git's own message file
+    pub summary: Option<String>,
+    /// Step counter for rebase / cherry-pick sequences (1-based)
+    pub step: Option<u32>,
+    pub total: Option<u32>,
+    /// Conflicted paths, sorted; empty means only "continue" is left
+    pub conflicts: Vec<ConflictEntry>,
+}
+
+/// The three versions of a conflicted file.
+///
+/// `ours` / `theirs` are the *index* blobs, not the working tree copy: the
+/// working tree is where git wrote its conflict markers, and re-reading that
+/// would show the markers instead of either side.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictSides {
+    pub path: String,
+    pub kind: ConflictKind,
+    /// Common ancestor; None for an add/add conflict
+    pub base: Option<String>,
+    pub ours: Option<String>,
+    pub theirs: Option<String>,
+    /// At least one side is binary, so text sides are omitted
+    pub binary: bool,
+    /// A side was too large to send and was cut off
+    pub truncated: bool,
+    /// The working tree copy still contains `<<<<<<<` markers
+    pub markers: bool,
+}
+
+/// Result of starting or advancing an operation.
+///
+/// A conflict is a normal outcome, not an error: the operation is still running
+/// and the user has work to do. Only a genuine failure (dirty tree, unknown
+/// revision) becomes an `Err`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationOutcome {
+    /// True when git stopped on a conflict
+    pub conflicted: bool,
+    /// Informational git output lines, progress filtered out
+    pub lines: Vec<String>,
+    /// Snapshot read back after the run
+    pub operation: OperationState,
+}
+
+/// What to do with one conflicted file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictResolution {
+    /// Keep our version, discard theirs
+    Ours,
+    /// Keep their version, discard ours
+    Theirs,
+    /// The user edited the file by hand: only stage it
+    MarkResolved,
 }
 
 /// Persisted user settings.

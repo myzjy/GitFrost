@@ -8,8 +8,10 @@ import ChangesPanel from "./components/ChangesPanel";
 import CloneDialog from "./components/CloneDialog";
 import CommitBox from "./components/CommitBox";
 import CommitGraph from "./components/CommitGraph";
+import ConflictPanel from "./components/ConflictPanel";
 import DiffPanel from "./components/DiffPanel";
 import LocaleSwitch from "./components/LocaleSwitch";
+import OperationBanner from "./components/OperationBanner";
 import SettingsDialog from "./components/SettingsDialog";
 import StashPanel from "./components/StashPanel";
 import SyncBar from "./components/SyncBar";
@@ -23,11 +25,18 @@ import {
   branchList,
   branchRename,
   branchSwitch,
+  cherryPick,
   gitDetect,
   isTauri,
+  mergeStart,
   onSyncProgress,
   openRepo,
+  operationAbort,
+  operationContinue,
+  operationRead,
+  operationSkip,
   pickRepoDir,
+  rebaseStart,
   remoteFetch,
   remotePull,
   remotePush,
@@ -45,6 +54,8 @@ import {
   type FileStatus,
   type GitEnv,
   type IpcError,
+  type OperationOutcome,
+  type OperationState,
   type RepoInfo,
   type StashList,
   type SyncKind,
@@ -151,6 +162,8 @@ export default function App() {
   // Stashes and tags: secondary panels, loaded alongside the branches.
   const [stashes, setStashes] = useState<StashList | null>(null);
   const [tags, setTags] = useState<TagList | null>(null);
+  // The half-finished operation, if any: drives the banner and the guards.
+  const [operation, setOperation] = useState<OperationState | null>(null);
   // Remote sync: which operation runs, the latest streamed line, and the report
   // of the previous run (kept until the next one starts).
   const [runningKind, setRunningKind] = useState<SyncKind | null>(null);
@@ -235,6 +248,20 @@ export default function App() {
     setTags(tagResult.status === "fulfilled" ? tagResult.value : null);
   }, []);
 
+  /**
+   * Reads whether an operation is half-finished.
+   *
+   * Failure is not an error here: a repository that cannot report its state has
+   * no banner, which is the same thing the user sees for a clean tree.
+   */
+  const loadOperation = useCallback(async (path: string) => {
+    try {
+      setOperation(await operationRead(path));
+    } catch {
+      setOperation(null);
+    }
+  }, []);
+
   const openPath = useCallback(async (path: string) => {
     setBusy(true);
     setOpenError(null);
@@ -246,6 +273,7 @@ export default function App() {
       setSelection(null);
       await loadWorktree(info.path);
       await loadExtras(info.path);
+      await loadOperation(info.path);
 
       const entry: RecentEntry = {
         path: info.path,
@@ -274,7 +302,7 @@ export default function App() {
     } finally {
       setBusy(false);
     }
-  }, [loadWorktree, loadExtras]);
+  }, [loadWorktree, loadExtras, loadOperation]);
 
   const pickAndOpen = useCallback(async () => {
     try {
@@ -511,12 +539,13 @@ export default function App() {
       setBranches(await branchList(path));
       await loadWorktree(path);
       await loadExtras(path);
+      await loadOperation(path);
       // The open diff describes content that just moved or disappeared.
       setSelection(null);
       setGraphToken((token) => token + 1);
       setDiffToken((token) => token + 1);
     },
-    [loadWorktree, loadExtras],
+    [loadWorktree, loadExtras, loadOperation],
   );
 
   /**
@@ -543,6 +572,139 @@ export default function App() {
       });
     },
     [],
+  );
+
+  /**
+   * Runs one operation that brings other commits in.
+   *
+   * merge, rebase and cherry-pick share the same aftermath: refresh every
+   * snapshot, keep the banner in sync, and turn "stopped on a conflict" into a
+   * message that says what to do next rather than a generic failure. A conflict
+   * is the expected outcome of a merge, not an error the user should retry.
+   */
+  const runBringIn = useCallback(
+    async (
+      start: () => Promise<OperationOutcome>,
+      keys: { done: MessageKey; conflicted: MessageKey; failed: MessageKey },
+      params?: Record<string, string | number>,
+    ) => {
+      if (!repo) return;
+      setBusy(true);
+      try {
+        const outcome = await start();
+        setOperation(outcome.operation);
+        await afterHistoryChange(repo.path);
+
+        if (outcome.conflicted) {
+          setToast({
+            kind: "error",
+            messageKey: keys.conflicted,
+            params: { count: outcome.operation.conflicts.length, ...params },
+          });
+        } else {
+          setToast({ kind: "ok", messageKey: keys.done, params });
+        }
+      } catch (err) {
+        setToast({ kind: "error", messageKey: keys.failed, error: toIpcError(err) });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [repo, afterHistoryChange],
+  );
+
+  const handleMerge = useCallback(
+    (target: string) => {
+      if (!repo) return;
+      void runBringIn(
+        () => mergeStart(repo.path, target),
+        {
+          done: "toast.merged",
+          conflicted: "toast.mergeConflicted",
+          failed: "toast.mergeFailed",
+        },
+        { name: target },
+      );
+    },
+    [repo, runBringIn],
+  );
+
+  const handleRebase = useCallback(
+    (upstream: string) => {
+      if (!repo) return;
+      void runBringIn(
+        () => rebaseStart(repo.path, upstream),
+        {
+          done: "toast.rebased",
+          conflicted: "toast.rebaseConflicted",
+          failed: "toast.rebaseFailed",
+        },
+        { name: upstream },
+      );
+    },
+    [repo, runBringIn],
+  );
+
+  const handleCherryPick = useCallback(
+    (oid: string, shortOid: string) => {
+      if (!repo) return;
+      void runBringIn(
+        () => cherryPick(repo.path, [oid]),
+        {
+          done: "toast.picked",
+          conflicted: "toast.pickConflicted",
+          failed: "toast.pickFailed",
+        },
+        { short: shortOid },
+      );
+    },
+    [repo, runBringIn],
+  );
+
+  /**
+   * Continues, skips or aborts the running operation.
+   *
+   * One entry point for all three because the frontend never needs to know which
+   * operation is in progress: the backend reads it from the repository state and
+   * runs the matching git command.
+   */
+  const runAdvance = useCallback(
+    async (action: "continue" | "skip" | "abort") => {
+      if (!repo) return;
+      setBusy(true);
+      try {
+        const outcome =
+          action === "continue"
+            ? await operationContinue(repo.path)
+            : action === "skip"
+              ? await operationSkip(repo.path)
+              : await operationAbort(repo.path);
+
+        setOperation(outcome.operation);
+        await afterHistoryChange(repo.path);
+
+        if (outcome.conflicted) {
+          setToast({
+            kind: "error",
+            messageKey: "toast.stillConflicted",
+            params: { count: outcome.operation.conflicts.length },
+          });
+        } else {
+          const key: MessageKey =
+            action === "continue"
+              ? "toast.opContinued"
+              : action === "skip"
+                ? "toast.opSkipped"
+                : "toast.opAborted";
+          setToast({ kind: "ok", messageKey: key });
+        }
+      } catch (err) {
+        setToast({ kind: "error", messageKey: "toast.opFailed", error: toIpcError(err) });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [repo, afterHistoryChange],
   );
 
   const handleCommitted = useCallback(
@@ -641,6 +803,15 @@ export default function App() {
   const toastErrorText = toast?.error ? localizeError(toast.error) : null;
   // Writes need a usable git and a working tree to write to.
   const writable = gitEnv?.meetsMinimum === true && !repo?.isBare;
+  // A conflicted path gets the resolver instead of the read-only diff: the diff
+  // would show the marker soup in the working tree, which is not a version of
+  // anything the user wants to compare.
+  const conflictedSelection =
+    selection !== null &&
+    (worktree?.files.some(
+      (file) => file.path === selection.path && file.isConflicted,
+    ) ??
+      false);
   const stagedCount =
     worktree?.files.filter((file) => file.indexKind !== undefined).length ?? 0;
 
@@ -767,6 +938,17 @@ export default function App() {
         />
       )}
 
+      {repo && operation?.inProgress && (
+        <OperationBanner
+          operation={operation}
+          busy={busy}
+          onContinue={() => void runAdvance("continue")}
+          onSkip={() => void runAdvance("skip")}
+          onAbort={() => void runAdvance("abort")}
+          onResolve={(path) => setSelection({ path, staged: false })}
+        />
+      )}
+
       {!repo ? (
         <section className="panel welcome">
           <h2>{t("welcome.title")}</h2>
@@ -825,6 +1007,8 @@ export default function App() {
             onSwitch={handleSwitch}
             onRename={(name) => openDialog("rename", name)}
             onDelete={(name) => openDialog("delete", name)}
+            onMerge={handleMerge}
+            onRebase={handleRebase}
           >
             <StashPanel
               repoPath={repo.path}
@@ -848,19 +1032,36 @@ export default function App() {
 
           <div className="content">
             {selection ? (
-              /* Remounting per selection resets the loading state; `diffToken`
-                 refetches the same file after a write. */
-              <DiffPanel
-                key={`${repo.path}:${selection.path}:${selection.staged}`}
-                repoPath={repo.path}
-                file={selection.path}
-                staged={selection.staged}
-                busy={busy}
-                reloadToken={diffToken}
-                onClose={() => setSelection(null)}
-                onStageHunk={handleStageHunk}
-                onUnstageHunk={handleUnstageHunk}
-              />
+              conflictedSelection ? (
+                /* Resolver: the three index versions plus the three ways out */
+                <ConflictPanel
+                  key={`${repo.path}:${selection.path}`}
+                  repoPath={repo.path}
+                  file={selection.path}
+                  busy={busy}
+                  reloadToken={diffToken}
+                  onResolved={(state) => {
+                    setOperation(state);
+                    void afterHistoryChange(repo.path);
+                  }}
+                  onClose={() => setSelection(null)}
+                  onMessage={handlePanelMessage}
+                />
+              ) : (
+                /* Remounting per selection resets the loading state; `diffToken`
+                   refetches the same file after a write. */
+                <DiffPanel
+                  key={`${repo.path}:${selection.path}:${selection.staged}`}
+                  repoPath={repo.path}
+                  file={selection.path}
+                  staged={selection.staged}
+                  busy={busy}
+                  reloadToken={diffToken}
+                  onClose={() => setSelection(null)}
+                  onStageHunk={handleStageHunk}
+                  onUnstageHunk={handleUnstageHunk}
+                />
+              )
             ) : (
               /* Remounting on a branch switch resets the list and the scroll
                  offset, and refreshes the ref badges (they are per-HEAD). */
@@ -868,6 +1069,7 @@ export default function App() {
                 key={`${repo.path}:${repo.headBranch ?? repo.headShort ?? "detached"}:${graphToken}`}
                 path={repo.path}
                 headShort={repo.headShort}
+                onCherryPick={writable ? handleCherryPick : undefined}
               />
             )}
 
@@ -998,7 +1200,9 @@ export default function App() {
                 key={repo.path}
                 repoPath={repo.path}
                 stagedCount={stagedCount}
-                disabled={!writable || busy || runningKind !== null}
+                disabled={
+                  !writable || busy || runningKind !== null || operation?.inProgress === true
+                }
                 onCommitted={(result) => void handleCommitted(result)}
               />
             }

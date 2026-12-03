@@ -17,9 +17,10 @@ use gitfrost_git::{
     set_configured_git, switch_branch,
 };
 use gitfrost_ipc::{
-    AppInfo, BranchList, CloneReport, CommitPage, CommitResult, ErrCode, FileDiff, GitCandidate,
-    GitEnv, IpcError, IpcResult, ProgressEvent, RepoInfo, Settings, StashList, StashPushOutcome,
-    SyncReport, TagList, WorktreeStatus,
+    AppInfo, BranchList, CloneReport, CommitPage, CommitResult, ConflictResolution, ConflictSides,
+    ErrCode, FileDiff, GitCandidate, GitEnv, IpcError, IpcResult, OperationOutcome, OperationState,
+    ProgressEvent, RepoInfo, Settings, StashList, StashPushOutcome, SyncReport, TagList,
+    WorktreeStatus,
 };
 
 mod settings;
@@ -516,6 +517,64 @@ fn tag_push(path: String, remote: String, name: String) -> IpcResult<TagList> {
     gitfrost_git::tag_push(&PathBuf::from(path), &remote, &name)
 }
 
+/// Reads what the repository is currently in the middle of (P1 batch two).
+#[tauri::command]
+fn operation_read(path: String) -> IpcResult<OperationState> {
+    gitfrost_git::read_operation(&PathBuf::from(path))
+}
+
+/// Merges `target` into the current branch.
+#[tauri::command]
+fn merge_start(path: String, target: String) -> IpcResult<OperationOutcome> {
+    gitfrost_git::merge_start(&PathBuf::from(path), &target)
+}
+
+/// Replays the current branch onto `upstream`.
+#[tauri::command]
+fn rebase_start(path: String, upstream: String) -> IpcResult<OperationOutcome> {
+    gitfrost_git::rebase_start(&PathBuf::from(path), &upstream)
+}
+
+/// Cherry-picks commits onto the current branch, oldest first.
+#[tauri::command]
+fn cherry_pick(path: String, commits: Vec<String>) -> IpcResult<OperationOutcome> {
+    gitfrost_git::cherry_pick(&PathBuf::from(path), &commits)
+}
+
+/// Continues the operation in progress, whatever it is.
+#[tauri::command]
+fn operation_continue(path: String) -> IpcResult<OperationOutcome> {
+    gitfrost_git::operation_continue(&PathBuf::from(path))
+}
+
+/// Skips the commit the operation is stuck on.
+#[tauri::command]
+fn operation_skip(path: String) -> IpcResult<OperationOutcome> {
+    gitfrost_git::operation_skip(&PathBuf::from(path))
+}
+
+/// Abandons the operation in progress.
+#[tauri::command]
+fn operation_abort(path: String) -> IpcResult<OperationOutcome> {
+    gitfrost_git::operation_abort(&PathBuf::from(path))
+}
+
+/// The three versions of one conflicted file.
+#[tauri::command]
+fn conflict_sides(path: String, file: String) -> IpcResult<ConflictSides> {
+    gitfrost_git::conflict_sides(&PathBuf::from(path), &file)
+}
+
+/// Applies a resolution to one conflicted file.
+#[tauri::command]
+fn conflict_resolve(
+    path: String,
+    file: String,
+    resolution: ConflictResolution,
+) -> IpcResult<OperationState> {
+    gitfrost_git::resolve_conflict(&PathBuf::from(path), &file, resolution)
+}
+
 fn join_error(err: tauri::Error) -> IpcError {
     IpcError::new(ErrCode::Internal, format!("sync task failed: {err}"))
 }
@@ -565,7 +624,16 @@ pub fn run() {
             tag_list,
             tag_create,
             tag_delete,
-            tag_push
+            tag_push,
+            operation_read,
+            merge_start,
+            rebase_start,
+            cherry_pick,
+            operation_continue,
+            operation_skip,
+            operation_abort,
+            conflict_sides,
+            conflict_resolve
         ])
         .run(tauri::generate_context!())
         .expect("GitFrost failed to start");

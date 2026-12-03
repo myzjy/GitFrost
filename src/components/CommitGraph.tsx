@@ -53,15 +53,29 @@ interface CommitGraphProps {
   path: string;
   /** Changes when HEAD moves (branch switch), which invalidates the whole list. */
   headShort: string | null;
+  /** Offered through the row context menu; omitted when writes are disabled. */
+  onCherryPick?: (oid: string, shortOid: string) => void;
 }
 
-export default function CommitGraph({ path, headShort }: CommitGraphProps) {
+export default function CommitGraph({
+  path,
+  headShort,
+  onCherryPick,
+}: CommitGraphProps) {
   const [rows, setRows] = useState<CommitNode[]>([]);
   const [maxLanes, setMaxLanes] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<IpcError | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  // Row context menu, positioned in viewport coordinates: the list itself scrolls
+  // inside an overflow container, so an absolutely positioned menu would be
+  // clipped by it.
+  const [menu, setMenu] = useState<{
+    x: number;
+    y: number;
+    row: CommitNode;
+  } | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(420);
 
@@ -197,6 +211,21 @@ export default function CommitGraph({ path, headShort }: CommitGraphProps) {
 
   const errorText = error ? localizeError(error) : null;
 
+  // Any interaction outside the menu dismisses it, including scrolling the list:
+  // a menu anchored to a row that just moved is worse than no menu.
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    window.addEventListener("click", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("keydown", close);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("keydown", close);
+    };
+  }, [menu]);
+
   return (
     <section className="panel graph-panel">
       <div className="graph-head">
@@ -248,6 +277,17 @@ export default function CommitGraph({ path, headShort }: CommitGraphProps) {
                 role="button"
                 tabIndex={0}
                 onClick={() => setSelected(row.oid)}
+                onContextMenu={(event) => {
+                  if (!onCherryPick) return;
+                  event.preventDefault();
+                  // Keep the menu inside the window: a right click on the last row
+                  // would otherwise open it below the viewport.
+                  setMenu({
+                    x: Math.min(event.clientX, window.innerWidth - 220),
+                    y: Math.min(event.clientY, window.innerHeight - 60),
+                    row,
+                  });
+                }}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
@@ -287,6 +327,26 @@ export default function CommitGraph({ path, headShort }: CommitGraphProps) {
           </div>
         </div>
       </div>
+
+      {menu && onCherryPick && (
+        <div
+          className="graph-menu"
+          style={{ left: menu.x, top: menu.y }}
+          role="menu"
+        >
+          <button
+            type="button"
+            className="graph-menu-item"
+            role="menuitem"
+            onClick={() => {
+              onCherryPick(menu.row.oid, menu.row.shortOid);
+              setMenu(null);
+            }}
+          >
+            {t("graph.cherryPick", { short: menu.row.shortOid })}
+          </button>
+        </div>
+      )}
     </section>
   );
 }

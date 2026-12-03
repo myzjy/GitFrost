@@ -9,6 +9,10 @@ interface Props {
   busy: boolean;
   onCreate: () => void;
   onSwitch: (name: string) => void;
+  /** Merges the named branch into the current one */
+  onMerge: (name: string) => void;
+  /** Replays the current branch onto the named one */
+  onRebase: (name: string) => void;
   onRename: (name: string) => void;
   onDelete: (name: string) => void;
   /** Extra sections (stashes, tags) rendered below the branch list */
@@ -81,6 +85,52 @@ function Trash() {
   );
 }
 
+function MergeGlyph() {
+  return (
+    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+      <path
+        d="M4 3.2v5.4a3.6 3.6 0 0 0 3.6 3.6h3.8"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+      <path
+        d="M9.6 10 12 12.2l-2.4 2.1"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="4" cy="2.4" r="1.5" fill="currentColor" />
+    </svg>
+  );
+}
+
+function RebaseGlyph() {
+  return (
+    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+      <path
+        d="M4 13V7.6A3.6 3.6 0 0 1 7.6 4h3.8"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+      <path
+        d="M9.6 1.9 12 4.1 9.6 6.2"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="4" cy="14" r="1.5" fill="currentColor" />
+    </svg>
+  );
+}
+
 function trackingLabel(ahead: number, behind: number): string {
   if (ahead === 0 && behind === 0) return t("branch.synced");
   const parts: string[] = [];
@@ -95,6 +145,8 @@ export default function BranchSidebar({
   busy,
   onCreate,
   onSwitch,
+  onMerge,
+  onRebase,
   onRename,
   onDelete,
   children,
@@ -174,6 +226,34 @@ export default function BranchSidebar({
                 </button>
 
                 <span className="branch-actions">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => onMerge(branch.name)}
+                    disabled={busy || isHead || !canWrite}
+                    title={
+                      isHead
+                        ? t("branch.cannotMergeSelf")
+                        : t("branch.merge", { name: branch.name })
+                    }
+                    aria-label={t("branch.merge", { name: branch.name })}
+                  >
+                    <MergeGlyph />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => onRebase(branch.name)}
+                    disabled={busy || isHead || !canWrite}
+                    title={
+                      isHead
+                        ? t("branch.cannotRebaseSelf")
+                        : t("branch.rebaseOnto", { name: branch.name })
+                    }
+                    aria-label={t("branch.rebaseOnto", { name: branch.name })}
+                  >
+                    <RebaseGlyph />
+                  </button>
                   <button
                     type="button"
                     className="icon-btn"

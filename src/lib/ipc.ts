@@ -39,7 +39,9 @@ export type IpcErrorCode =
   | "detachedHead"
   | "busy"
   | "cloneFailed"
-  | "stashEmpty";
+  | "stashEmpty"
+  | "operationInProgress"
+  | "nothingInProgress";
 
 /** Runtime info returned by the backend, used to verify the IPC link. */
 export interface AppInfo {
@@ -676,4 +678,128 @@ export function tagPush(
   name: string,
 ): Promise<TagList> {
   return invoke<TagList>("tag_push", { path, remote, name });
+}
+
+/**
+ * The four operations that can be left half-finished.
+ *
+ * They share one UI because they share one problem: git parks the repository,
+ * refuses most writes, and needs an explicit continue / skip / abort.
+ */
+export type RepoOperationKind = "merge" | "rebase" | "cherryPick" | "revert";
+
+/** How the two sides disagree on one path. */
+export type ConflictKind =
+  | "bothModified"
+  | "bothAdded"
+  | "deletedByUs"
+  | "deletedByThem"
+  | "bothDeleted"
+  | "addedByUs"
+  | "addedByThem";
+
+/** One conflicted path. */
+export interface ConflictEntry {
+  /** Repository-relative path, forward slashes */
+  path: string;
+  kind: ConflictKind;
+}
+
+/** Everything the UI needs to explain "you are in the middle of something". */
+export interface OperationState {
+  inProgress: boolean;
+  kind: RepoOperationKind | null;
+  branch: string | null;
+  /** What is being brought in: merged branch, rebase target, picked commit */
+  target: string | null;
+  summary: string | null;
+  /** Step counter for rebase / cherry-pick sequences (1-based) */
+  step: number | null;
+  total: number | null;
+  conflicts: ConflictEntry[];
+}
+
+/** The three versions of one conflicted file, read from the index. */
+export interface ConflictSides {
+  path: string;
+  kind: ConflictKind;
+  base: string | null;
+  ours: string | null;
+  theirs: string | null;
+  binary: boolean;
+  truncated: boolean;
+  /** The working tree copy still contains `<<<<<<<` markers */
+  markers: boolean;
+}
+
+/** A conflict is a normal outcome: the operation is still running. */
+export interface OperationOutcome {
+  conflicted: boolean;
+  lines: string[];
+  operation: OperationState;
+}
+
+/** What to do with one conflicted file. */
+export type ConflictResolution = "ours" | "theirs" | "markResolved";
+
+export function operationRead(path: string): Promise<OperationState> {
+  return invoke<OperationState>("operation_read", { path });
+}
+
+/** Merges `target` into the current branch. */
+export function mergeStart(
+  path: string,
+  target: string,
+): Promise<OperationOutcome> {
+  return invoke<OperationOutcome>("merge_start", { path, target });
+}
+
+/** Replays the current branch onto `upstream`. */
+export function rebaseStart(
+  path: string,
+  upstream: string,
+): Promise<OperationOutcome> {
+  return invoke<OperationOutcome>("rebase_start", { path, upstream });
+}
+
+/** Cherry-picks commits onto the current branch, oldest first. */
+export function cherryPick(
+  path: string,
+  commits: string[],
+): Promise<OperationOutcome> {
+  return invoke<OperationOutcome>("cherry_pick", { path, commits });
+}
+
+/** Continues whatever operation is in progress. */
+export function operationContinue(path: string): Promise<OperationOutcome> {
+  return invoke<OperationOutcome>("operation_continue", { path });
+}
+
+export function operationSkip(path: string): Promise<OperationOutcome> {
+  return invoke<OperationOutcome>("operation_skip", { path });
+}
+
+export function operationAbort(path: string): Promise<OperationOutcome> {
+  return invoke<OperationOutcome>("operation_abort", { path });
+}
+
+/** The three versions of one conflicted file. */
+export function conflictSides(
+  path: string,
+  file: string,
+): Promise<ConflictSides> {
+  return invoke<ConflictSides>("conflict_sides", { path, file });
+}
+
+/** Applies a resolution to one conflicted file. */
+export function conflictResolve(
+  path: string,
+  file: string,
+  resolution: ConflictResolution,
+): Promise<OperationState> {
+  return invoke<OperationState>("conflict_resolve", {
+    path,
+    file,
+    resolution,
+  });
 }
